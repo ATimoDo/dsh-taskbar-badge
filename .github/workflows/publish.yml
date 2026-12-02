@@ -1,0 +1,38 @@
+name: publish
+
+# Publishes the tag's version to npm using trusted publishing (OIDC).
+# No NPM_TOKEN and no one-time password: GitHub proves the workflow identity,
+# npm accepts the publish because this file is registered as a trusted publisher
+# on the package page (Settings -> Trusted publishing -> GitHub Actions).
+#
+# Release flow: bump "version" in package.json, commit, then
+#   git tag v1.0.1 && git push origin v1.0.1
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      # The OIDC handshake needs npm 11.5.1 or newer.
+      - run: npm install --global npm@latest
+
+      - name: Check manifest and packaged files
+        run: node test/verify.mjs
+
+      - name: Publish
+        run: npm publish --provenance --access public
