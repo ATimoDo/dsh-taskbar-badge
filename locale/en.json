@@ -1,0 +1,7 @@
+{
+  "meta": {
+    "title": "Taskbar completion badge",
+    "description": "Shows how many sessions finished in the background as a small counter on the DeepSeekRuntime taskbar icon, and hides the todo dock once every item is complete. Open the window or click inside the page to clear a count; moving the pointer over the taskbar icon or focusing the window does not clear it. Windows only: it starts a PowerShell helper that draws a click-through overlay above the taskbar, and does nothing on other systems. Disable it in Plugin Manager to remove the badge and the todo dock behaviour. The taskbar_badge_status tool reports the unread count, how many views are connected, and whether the overlay is attached to the icon.",
+    "detail": "docs/DETAIL.md"
+  }
+}

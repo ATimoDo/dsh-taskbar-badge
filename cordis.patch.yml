@@ -1,0 +1,4 @@
+- insert:
+    - id: dsh-taskbar-badge
+      name: 'dsh-taskbar-badge'
+      config: {}
