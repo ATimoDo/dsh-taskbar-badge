@@ -115,6 +115,15 @@ export class CompletionState {
     return this.unread.size;
   }
 
+  /** True when a live view can paint the badge natively on its own taskbar button. */
+  get shellBadgeActive() {
+    const now = Date.now();
+    for (const client of this.clients.values()) {
+      if (client.shellBadge === true && now - client.seenAt <= CLIENT_TTL_MS) return true;
+    }
+    return false;
+  }
+
   /**
    * The app's window came to the foreground (for example the user clicked its
    * taskbar button). Clear the conversations the visible view is showing, the
@@ -141,6 +150,7 @@ export function validPresence(value) {
     && Number.isSafeInteger(value.revision) && value.revision >= 0
     && typeof value.focused === 'boolean' && typeof value.desktop === 'boolean'
     && typeof value.activated === 'boolean'
+    && (value.shellBadge === undefined || typeof value.shellBadge === 'boolean')
     && Array.isArray(value.sessionIds) && value.sessionIds.length <= 32
     && value.sessionIds.every(id => typeof id === 'string' && id.length > 0 && id.length <= 256);
 }

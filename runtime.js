@@ -42,7 +42,9 @@ export function apply(ctx) {
           }
           await native.request();
           if (stopped) break;
-          await native.request(state.count);
+          // A desktop view that can paint a native overlay icon owns the badge;
+          // the tracked layered window must stay hidden to avoid a duplicate.
+          await native.request(state.shellBadgeActive ? 0 : state.count);
           lastError = '';
         } while (dirty && !stopped);
       } catch (error) {
@@ -123,6 +125,12 @@ export function apply(ctx) {
             lastCompletion: state.lastCompletion,
             activeViews: state.clients.size,
             watchedSessions: [...new Set([...state.clients.values()].flatMap(client => client.sessionIds))],
+            clients: [...state.clients.values()].map(client => ({
+              desktop: client.desktop === true,
+              shellBadge: client.shellBadge === true,
+              focused: client.focused === true,
+              sessions: client.sessionIds.length,
+            })),
             protocolVersion: 2,
             activationCount: state.activationCount,
             lastActivation: state.lastActivation,

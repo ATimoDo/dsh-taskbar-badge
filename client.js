@@ -47,6 +47,11 @@ window.__ModuleLoader__.load({
         ctx.effect(() => {
           const clientId = crypto.randomUUID();
           const desktop = location.protocol === 'dsh-app:';
+          // Electron's own overlay icon is the only way to make the badge part
+          // of the taskbar button (it then moves with the icon, like Codex).
+          // Desktop builds before the shell patch simply do not expose it.
+          const shellBadge = desktop && window.dshDesktop?.badge
+            && typeof window.dshDesktop.badge.set === 'function' ? window.dshDesktop.badge : null;
           const controller = new AbortController();
           const sessionStore = ctx.uiSession.adapter.current;
           let selected = sessionStore.getSnapshot().key;
@@ -66,7 +71,7 @@ window.__ModuleLoader__.load({
             const sessionIds = focused && typeof selected === 'string' ? [selected] : [];
             try {
               await ctx.connection.rpc.call('/api', 'taskbar-badge/presence',
-                { protocol: 2, clientId, revision: ++revision, desktop, focused, activated: activated && focused, sessionIds }, controller.signal);
+                { protocol: 2, clientId, revision: ++revision, desktop, shellBadge: Boolean(shellBadge), focused, activated: activated && focused, sessionIds }, controller.signal);
             } catch {
               // Connection recovery and the heartbeat publish a fresh presence.
             }
@@ -108,9 +113,56 @@ window.__ModuleLoader__.load({
           const heartbeat = setInterval(schedule, 15000);
           schedule();
 
+          // Codex-style 16x16 transparent overlay: a dark disc with a white
+          // numeral; Windows anchors it to the taskbar icon's lower-right.
+          const drawBadge = value => {
+            const canvas = document.createElement('canvas');
+            canvas.width = 16;
+            canvas.height = 16;
+            const context = canvas.getContext('2d');
+            if (!context) return null;
+            const label = value > 99 ? '99+' : String(value);
+            context.clearRect(0, 0, 16, 16);
+            context.fillStyle = '#26252D';
+            context.beginPath();
+            context.arc(8, 8, 5.5, 0, Math.PI * 2);
+            context.fill();
+            context.fillStyle = '#FFFFFF';
+            const fontSize = label.length === 1 ? 10 : label.length === 2 ? 8 : 6;
+            context.font = '700 ' + fontSize + 'px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif';
+            context.textAlign = 'center';
+            context.textBaseline = 'middle';
+            context.fillText(label, 8, 8.5);
+            return canvas.toDataURL('image/png');
+          };
+          let badgeTimer;
+          let shownCount = -1;
+          const syncShellBadge = async () => {
+            if (!shellBadge || disposed) return;
+            try {
+              const focused = document.visibilityState === 'visible' && document.hasFocus();
+              const sessionIds = focused && typeof selected === 'string' ? [selected] : [];
+              const result = await ctx.connection.rpc.call('/api', 'taskbar-badge/presence',
+                { protocol: 2, clientId, revision: ++revision, desktop, shellBadge: Boolean(shellBadge), focused, activated: false, sessionIds }, controller.signal);
+              const count = Number(result?.count ?? result?.value?.count ?? 0);
+              if (!Number.isFinite(count) || count === shownCount) return;
+              shownCount = count;
+              const image = count > 0 ? drawBadge(count) : null;
+              await shellBadge.set(image, count > 0 ? `${count} 个未读会话` : '');
+            } catch {
+              // Keep the last painted badge; the next tick retries.
+            }
+          };
+          if (shellBadge) {
+            void syncShellBadge();
+            badgeTimer = setInterval(syncShellBadge, 800);
+          }
+
           return () => {
             disposed = true;
             clearInterval(heartbeat);
+            if (badgeTimer) clearInterval(badgeTimer);
+            if (shellBadge) void shellBadge.set(null, '').catch(() => {});
             unsubscribe();
             unsubscribeConnection();
             window.removeEventListener('focus', schedule);
@@ -119,7 +171,7 @@ window.__ModuleLoader__.load({
             document.removeEventListener('visibilitychange', onVisibility);
             // Mark this view inactive; revision rejects earlier in-flight messages.
             void ctx.connection.rpc.call('/api', 'taskbar-badge/presence',
-              { protocol: 2, clientId, revision: ++revision, desktop, focused: false, activated: false, sessionIds: [] }).catch(() => {});
+              { protocol: 2, clientId, revision: ++revision, desktop, shellBadge: Boolean(shellBadge), focused: false, activated: false, sessionIds: [] }).catch(() => {});
             controller.abort();
           };
         });

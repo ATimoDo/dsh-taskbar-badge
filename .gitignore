@@ -3,3 +3,4 @@ test/*.png
 test/*.txt
 *.log
 .DS_Store
+test/app.asar.orig-backup
