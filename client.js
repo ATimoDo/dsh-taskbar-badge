@@ -71,7 +71,7 @@ window.__ModuleLoader__.load({
             const sessionIds = focused && typeof selected === 'string' ? [selected] : [];
             try {
               await ctx.connection.rpc.call('/api', 'taskbar-badge/presence',
-                { protocol: 2, clientId, revision: ++revision, desktop, shellBadge: Boolean(shellBadge), focused, activated: activated && focused, sessionIds }, controller.signal);
+                { protocol: 2, clientVersion: 3, clientId, revision: ++revision, desktop, shellBadge: Boolean(shellBadge), focused, activated: activated && focused, sessionIds }, controller.signal);
             } catch {
               // Connection recovery and the heartbeat publish a fresh presence.
             }
@@ -115,6 +115,9 @@ window.__ModuleLoader__.load({
 
           // Codex-style 16x16 transparent overlay: a dark disc with a white
           // numeral; Windows anchors it to the taskbar icon's lower-right.
+          // The disc sits up and left inside the canvas (extra transparent
+          // room on the right and bottom) so it reads as part of the icon
+          // instead of hanging off its corner.
           const drawBadge = value => {
             const canvas = document.createElement('canvas');
             canvas.width = 16;
@@ -125,14 +128,14 @@ window.__ModuleLoader__.load({
             context.clearRect(0, 0, 16, 16);
             context.fillStyle = '#26252D';
             context.beginPath();
-            context.arc(8, 8, 5.5, 0, Math.PI * 2);
+            context.arc(7, 7, 6, 0, Math.PI * 2);
             context.fill();
             context.fillStyle = '#FFFFFF';
-            const fontSize = label.length === 1 ? 10 : label.length === 2 ? 8 : 6;
+            const fontSize = label.length === 1 ? 12 : label.length === 2 ? 8.5 : 6;
             context.font = '700 ' + fontSize + 'px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif';
             context.textAlign = 'center';
             context.textBaseline = 'middle';
-            context.fillText(label, 8, 8.5);
+            context.fillText(label, 7, 7.6);
             return canvas.toDataURL('image/png');
           };
           let badgeTimer;
@@ -143,8 +146,10 @@ window.__ModuleLoader__.load({
               const focused = document.visibilityState === 'visible' && document.hasFocus();
               const sessionIds = focused && typeof selected === 'string' ? [selected] : [];
               const result = await ctx.connection.rpc.call('/api', 'taskbar-badge/presence',
-                { protocol: 2, clientId, revision: ++revision, desktop, shellBadge: Boolean(shellBadge), focused, activated: false, sessionIds }, controller.signal);
+                { protocol: 2, clientVersion: 3, clientId, revision: ++revision, desktop, shellBadge: Boolean(shellBadge), focused, activated: false, sessionIds }, controller.signal);
               const count = Number(result?.count ?? result?.value?.count ?? 0);
+              const paint = result?.paint ?? result?.value?.paint;
+              if (paint === false) return;
               if (!Number.isFinite(count) || count === shownCount) return;
               shownCount = count;
               const image = count > 0 ? drawBadge(count) : null;
@@ -171,7 +176,7 @@ window.__ModuleLoader__.load({
             document.removeEventListener('visibilitychange', onVisibility);
             // Mark this view inactive; revision rejects earlier in-flight messages.
             void ctx.connection.rpc.call('/api', 'taskbar-badge/presence',
-              { protocol: 2, clientId, revision: ++revision, desktop, shellBadge: Boolean(shellBadge), focused: false, activated: false, sessionIds: [] }).catch(() => {});
+              { protocol: 2, clientVersion: 3, clientId, revision: ++revision, desktop, shellBadge: Boolean(shellBadge), focused: false, activated: false, sessionIds: [] }).catch(() => {});
             controller.abort();
           };
         });

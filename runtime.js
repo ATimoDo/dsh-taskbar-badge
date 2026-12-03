@@ -101,7 +101,7 @@ export function apply(ctx) {
           if (acknowledged) scheduleSave();
           if (changed || acknowledged) void synchronize();
           return Response.json({ type: 'server-response', rpcId: message.rpcId,
-            result: { ok: true, value: { count: state.count } } });
+            result: { ok: true, value: { count: state.count, paint: state.ownsBadge(message.payload.clientId) } } });
         },
       }),
       ctx.tools.register({
@@ -118,6 +118,7 @@ export function apply(ctx) {
           if (native && !native.disposed) {
             try { await native.request(); } catch { }
           }
+          state.prune();
           return {
             unreadCount: state.count,
             unreadSessions: state.unread.size,
@@ -128,6 +129,8 @@ export function apply(ctx) {
             clients: [...state.clients.values()].map(client => ({
               desktop: client.desktop === true,
               shellBadge: client.shellBadge === true,
+              version: client.clientVersion ?? 0,
+              ownsBadge: state.ownsBadge(client.clientId),
               focused: client.focused === true,
               sessions: client.sessionIds.length,
             })),

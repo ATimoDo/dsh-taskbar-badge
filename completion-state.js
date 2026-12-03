@@ -14,6 +14,7 @@ export class CompletionState {
   clients = new Map();
   activationCount = 0;
   lastActivation = null;
+  badgeOwner = null;
   eventsSeen = 0;
   lastCompletion = null;
 
@@ -75,11 +76,13 @@ export class CompletionState {
   }
 
   presence(payload, now = Date.now()) {
+    this.prune(now);
     const previous = this.clients.get(payload.clientId);
     if (previous && payload.revision <= previous.revision) return false;
     this.clients.set(payload.clientId, { ...payload, seenAt: now });
     if (payload.activated) {
       this.activationCount += 1;
+      this.badgeOwner = payload.clientId;
       this.lastActivation = { at: now, focused: payload.focused, desktop: payload.desktop,
         sessionIds: [...payload.sessionIds] };
     }
@@ -111,6 +114,13 @@ export class CompletionState {
     return changed;
   }
 
+  /** Drop views that stopped heartbeating; keeps `activeViews` honest. */
+  prune(now = Date.now()) {
+    for (const [clientId, client] of this.clients) {
+      if (now - client.seenAt > CLIENT_TTL_MS) this.clients.delete(clientId);
+    }
+  }
+
   get count() {
     return this.unread.size;
   }
@@ -122,6 +132,17 @@ export class CompletionState {
       if (client.shellBadge === true && now - client.seenAt <= CLIENT_TTL_MS) return true;
     }
     return false;
+  }
+
+  /**
+   * Only the most recently activated page may paint the overlay. A reload leaves
+   * older renderer instances alive for a while, and without this rule they would
+   * keep overwriting the icon with stale images.
+   */
+  ownsBadge(clientId, now = Date.now()) {
+    const client = this.clients.get(clientId);
+    if (!client || now - client.seenAt > CLIENT_TTL_MS) return false;
+    return this.badgeOwner === null || this.badgeOwner === clientId;
   }
 
   /**
