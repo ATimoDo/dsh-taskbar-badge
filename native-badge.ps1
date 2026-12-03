@@ -19,7 +19,7 @@ try {
                 $count = [int]$request.count
             }
             $snapshot = $badge.Update($count)
-            @{ id=$request.id; ok=$true; count=$snapshot.Count; windows=$snapshot.Windows; verifiedWindows=$snapshot.VerifiedWindows; foreground=$snapshot.Foreground; ownerPid=$snapshot.OwnerPid; iconFound=$snapshot.IconFound; taskbarVisible=$snapshot.TaskbarVisible; anchorX=$snapshot.AnchorX; anchorY=$snapshot.AnchorY; anchorScore=$snapshot.AnchorScore; badgeSize=$snapshot.BadgeSize; formVisible=$snapshot.FormVisible; cloaked=$snapshot.Cloaked; formLeft=$snapshot.FormLeft; formTop=$snapshot.FormTop; formWidth=$snapshot.FormWidth; formHeight=$snapshot.FormHeight; formHandle=$snapshot.FormHandle } | ConvertTo-Json -Compress | ForEach-Object { [Console]::WriteLine($_) }
+            @{ id=$request.id; ok=$true; count=$snapshot.Count; windows=$snapshot.Windows; verifiedWindows=$snapshot.VerifiedWindows; foreground=$snapshot.Foreground; ownerPid=$snapshot.OwnerPid; iconFound=$snapshot.IconFound; taskbarVisible=$snapshot.TaskbarVisible; anchorX=$snapshot.AnchorX; anchorY=$snapshot.AnchorY; anchorScore=$snapshot.AnchorScore; badgeSize=$snapshot.BadgeSize; formVisible=$snapshot.FormVisible; cloaked=$snapshot.Cloaked; formLeft=$snapshot.FormLeft; formTop=$snapshot.FormTop; formWidth=$snapshot.FormWidth; formHeight=$snapshot.FormHeight; formHandle=$snapshot.FormHandle; locateCount=$snapshot.LocateCount; keeperTicks=$snapshot.KeeperTicks; keeperError=$snapshot.KeeperError; dragging=$snapshot.Dragging } | ConvertTo-Json -Compress | ForEach-Object { [Console]::WriteLine($_) }
         } catch {
             @{ id=$request.id; ok=$false; error=$_.Exception.Message } | ConvertTo-Json -Compress | ForEach-Object { [Console]::WriteLine($_) }
         }

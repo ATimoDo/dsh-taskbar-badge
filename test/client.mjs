@@ -51,7 +51,7 @@ runInNewContext(source, {
   navigator: { platform: 'Win32' },
   document: { ...listener, get visibilityState() { return visible; }, hasFocus: () => focused },
   location: { protocol: 'dsh-app:' },
-  crypto: { randomUUID: () => 'test-client' }, AbortController, queueMicrotask,
+  crypto: { randomUUID: () => 'test-client' }, AbortController, queueMicrotask, setTimeout, clearTimeout,
   setInterval: () => 1, clearInterval() {},
 });
 assert.ok(plugin, 'plugin factory loaded');
@@ -111,6 +111,11 @@ await flush();
 assert.deepEqual(Array.from(calls.at(-1)[2].sessionIds), []);
 focused = true;
 visible = 'visible';
+const beforeVisible = calls.length;
+events.get('visibilitychange')();
+await new Promise(resolve => setTimeout(resolve, 350));
+assert.equal(calls.length, beforeVisible + 1, 'becoming visible publishes an update');
+assert.equal(calls.at(-1)[2].activated, true, 'restoring the page is an acknowledgement');
 const beforeFocus = calls.length;
 events.get('focus')();
 await flush();

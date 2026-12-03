@@ -1,23 +1,77 @@
 const CLIENT_TTL_MS = 30_000;
 
-/** Host-owned unread state: each completed root session contributes at most one. */
+/**
+ * Host-owned unread state.
+ *
+ * Unread units are CONVERSATIONS, not reply rounds: a session that finishes
+ * three answers while nobody is looking still shows "1", the same way Codex and
+ * every other unread badge works. Viewing a conversation clears only that
+ * conversation; the explicit "mark all read" tool clears everything.
+ */
 export class CompletionState {
-  running = new Map();
-  unread = new Set();
+  /** sessionId -> { turn, at } */
+  unread = new Map();
   clients = new Map();
   activationCount = 0;
   lastActivation = null;
+  eventsSeen = 0;
+  lastCompletion = null;
 
-  observe(id, running) {
-    const previous = this.running.get(id);
-    this.running.set(id, running);
-    if (running) this.unread.delete(id);
-    else if (previous === true) this.unread.add(id);
+  /**
+   * Record one finished reply round for a session.
+   * Returns true only when the visible count changed (the session was not
+   * already unread); a further round in an unread session keeps the count.
+   */
+  complete(sessionId, turn, at = Date.now()) {
+    const previous = this.unread.get(sessionId);
+    if (previous && turn <= previous.turn) return false;
+    this.unread.set(sessionId, { turn, at });
+    this.lastCompletion = { sessionId, turn, at };
+    return previous === undefined;
   }
 
-  forget(id) {
-    this.running.delete(id);
-    this.unread.delete(id);
+  forget(sessionId) {
+    return this.unread.delete(sessionId);
+  }
+
+  /** Drop every unread conversation. Returns how many were removed. */
+  clearAll() {
+    const removed = this.unread.size;
+    this.unread.clear();
+    return removed;
+  }
+
+  /** Restore persisted entries; newer turn wins, duplicates are ignored. */
+  restore(entries) {
+    for (const entry of entries) {
+      const turn = Number.isSafeInteger(entry.turn) ? entry.turn : -1;
+      const previous = this.unread.get(entry.sessionId);
+      if (previous && previous.turn >= turn) continue;
+      this.unread.set(entry.sessionId, { turn, at: entry.at });
+    }
+  }
+
+  /** Stable snapshot for the on-disk cache. */
+  toJSON() {
+    return [...this.unread].map(([sessionId, value]) => ({
+      sessionId,
+      turn: value.turn,
+      at: value.at,
+    }));
+  }
+
+  /**
+   * True when a live, focused view is already showing this session. A reply that
+   * completes while its own conversation is on screen is not unread; the badge
+   * would otherwise flash for an answer the person just watched arrive.
+   */
+  isWatching(sessionId, now = Date.now()) {
+    for (const client of this.clients.values()) {
+      if (!client.focused) continue;
+      if (now - client.seenAt > CLIENT_TTL_MS) continue;
+      if (client.sessionIds.includes(sessionId)) return true;
+    }
+    return false;
   }
 
   presence(payload, now = Date.now()) {
@@ -37,6 +91,11 @@ export class CompletionState {
       || previous.sessionIds.some(id => !payload.sessionIds.includes(id));
   }
 
+  /**
+   * Opening or clicking inside the page clears only the conversations that view
+   * is showing. It must not be inferred from window focus, which a taskbar
+   * hover preview can briefly trigger.
+   */
   acknowledge(payload, now = Date.now()) {
     const client = this.clients.get(payload.clientId);
     if (!client || client.protocol !== 2 || payload.protocol !== 2
@@ -46,16 +105,31 @@ export class CompletionState {
       return false;
     }
     let changed = false;
-    for (const sessionId of client.sessionIds) {
+    for (const sessionId of payload.sessionIds) {
       if (this.unread.delete(sessionId)) changed = true;
     }
     return changed;
   }
 
-  
-
   get count() {
     return this.unread.size;
+  }
+
+  /**
+   * The app's window came to the foreground (for example the user clicked its
+   * taskbar button). Clear the conversations the visible view is showing, the
+   * same set a page click would clear. A taskbar hover preview never takes the
+   * foreground, so this cannot fire while the pointer merely rests on the icon.
+   */
+  acknowledgeWatched(now = Date.now()) {
+    let changed = false;
+    for (const client of this.clients.values()) {
+      if (!client.focused || now - client.seenAt > CLIENT_TTL_MS) continue;
+      for (const sessionId of client.sessionIds) {
+        if (this.unread.delete(sessionId)) changed = true;
+      }
+    }
+    return changed;
   }
 }
 

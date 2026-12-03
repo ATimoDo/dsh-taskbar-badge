@@ -10,7 +10,7 @@ export class NativeBadge {
   last = {
     count: 0, windows: 0, verifiedWindows: 0, foreground: false, ownerPid: 0,
     iconFound: false, taskbarVisible: false, anchorX: 0, anchorY: 0,
-    anchorScore: 0, badgeSize: 0,
+    anchorScore: 0, badgeSize: 0, locateCount: 0,
   };
   error = null;
 

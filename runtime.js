@@ -1,16 +1,17 @@
 import { CompletionState, validPresence } from './completion-state.js';
+import { observeCompletedTurns } from './completed-turns.js';
 import { NativeBadge } from './native-badge.js';
+import { defaultUnreadFile, loadUnread, saveUnread } from './unread-store.js';
 
 export const name = 'taskbar-badge';
-export const inject = ['agents', 'connection', 'tools'];
+export const inject = ['connection', 'tools'];
 
 export function apply(ctx) {
   if (process.platform !== 'win32') return;
   const state = new CompletionState();
-  const isRoot = agent => agent.session.header.origin !== 'subagent';
-  for (const agent of ctx.agents.list()) {
-    if (isRoot(agent)) state.observe(agent.id, agent.status === 'running');
-  }
+  const unreadFile = defaultUnreadFile();
+  // Restoring the unread set is what lets the badge survive an app restart.
+  state.restore(loadUnread(unreadFile));
 
   ctx.effect(() => {
     let native;
@@ -18,6 +19,14 @@ export function apply(ctx) {
     let dirty = false;
     let syncing = false;
     let lastError = '';
+    let saveTimer;
+    const scheduleSave = () => {
+      if (saveTimer) clearTimeout(saveTimer);
+      saveTimer = setTimeout(() => {
+        saveTimer = undefined;
+        saveUnread(unreadFile, state.toJSON());
+      }, 300);
+    };
 
     const synchronize = async () => {
       dirty = true;
@@ -51,17 +60,24 @@ export function apply(ctx) {
       native.closed.then(() => { if (!stopped) void synchronize(); });
     };
 
+    // One unread unit per CONVERSATION, not per reply round. The session/event
+    // feed still decides whether a round really finished: `agent/status` also
+    // fires for aborted, blocked and errored turns.
+    const observe = observeCompletedTurns(({ sessionId, turn, at }) => {
+      if (state.isWatching(sessionId)) return;
+      if (!state.complete(sessionId, turn, at)) return;
+      scheduleSave();
+      void synchronize();
+    });
+    const observeAll = (session, event) => {
+      state.eventsSeen += 1;
+      observe(session, event);
+    };
+
     const disposers = [
-      ctx.on('agent/created', ({ agent }) => {
-        if (isRoot(agent)) state.observe(agent.id, agent.status === 'running');
-      }),
-      ctx.on('agent/status', ({ agent, status }) => {
-        if (!isRoot(agent)) return;
-        state.observe(agent.id, status === 'running');
-        void synchronize();
-      }),
+      ctx.on('session/event', observeAll),
       ctx.on('api-session/removed', id => {
-        state.forget(id);
+        if (state.forget(id)) scheduleSave();
         void synchronize();
       }),
       // Exact /api routes inherit Connection's Host/Origin fence and owner authentication.
@@ -80,6 +96,7 @@ export function apply(ctx) {
             || !validPresence(message.payload)) return new Response('Invalid presence', { status: 400 });
           const changed = state.presence(message.payload);
           const acknowledged = message.payload.activated && state.acknowledge(message.payload);
+          if (acknowledged) scheduleSave();
           if (changed || acknowledged) void synchronize();
           return Response.json({ type: 'server-response', rpcId: message.rpcId,
             result: { ok: true, value: { count: state.count } } });
@@ -93,10 +110,19 @@ export function apply(ctx) {
           schema: { type: 'object', additionalProperties: true },
           render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
         },
-        execute() {
+        async execute() {
+          // A status-only probe (no count) refreshes keeper diagnostics without
+          // touching what is on screen.
+          if (native && !native.disposed) {
+            try { await native.request(); } catch { }
+          }
           return {
             unreadCount: state.count,
+            unreadSessions: state.unread.size,
+            observedEvents: state.eventsSeen,
+            lastCompletion: state.lastCompletion,
             activeViews: state.clients.size,
+            watchedSessions: [...new Set([...state.clients.values()].flatMap(client => client.sessionIds))],
             protocolVersion: 2,
             activationCount: state.activationCount,
             lastActivation: state.lastActivation,
@@ -114,16 +140,65 @@ export function apply(ctx) {
               anchorY: native?.last.anchorY ?? 0,
               badgeSize: native?.last.badgeSize ?? 0,
               matchScore: native?.last.anchorScore ?? 0,
+              locateCount: native?.last.locateCount ?? 0,
+              keeperTicks: native?.last.keeperTicks ?? 0,
+              keeperError: native?.last.keeperError ?? '',
+              dragging: native?.last.dragging ?? false,
+              formVisible: native?.last.formVisible ?? null,
+              cloaked: native?.last.cloaked ?? null,
+              formHandle: native?.last.formHandle ?? 0,
               error: native?.error ?? null,
             },
           };
         },
       }),
+      ctx.tools.register({
+        name: 'taskbar_badge_mark_all_read',
+        description: 'Clear the Windows taskbar badge by marking every unread conversation read.',
+        parameters: {},
+        output: {
+          schema: { type: 'object', additionalProperties: true },
+          render: (_args, value) => [{ type: 'text', text: JSON.stringify(value) }],
+        },
+        execute() {
+          const cleared = state.clearAll();
+          if (cleared > 0) {
+            scheduleSave();
+            void synchronize();
+          }
+          return { ok: true, cleared, unreadCount: state.count };
+        },
+      }),
     ];
     startNative();
     void synchronize();
+    // A hover preview leaves the foreground window alone, so a real
+    // foreground transition means the app was opened (taskbar click, alt-tab,
+    // restore). Treat that as viewing the conversation on screen.
+    let lastForeground = null;
+    const foregroundTimer = setInterval(async () => {
+      if (stopped || !native || native.disposed) return;
+      try {
+        const snapshot = await native.request();
+        const foreground = snapshot?.foreground === true;
+        const wasForeground = lastForeground;
+        lastForeground = foreground;
+        if (foreground && wasForeground === false && state.acknowledgeWatched()) {
+          scheduleSave();
+          void synchronize();
+        }
+      } catch {
+        // Native restarts are handled by synchronize().
+      }
+    }, 700);
     return async () => {
       stopped = true;
+      clearInterval(foregroundTimer);
+      if (saveTimer) {
+        clearTimeout(saveTimer);
+        saveTimer = undefined;
+      }
+      saveUnread(unreadFile, state.toJSON());
       try {
         for (const dispose of disposers.reverse()) await dispose();
       } finally {

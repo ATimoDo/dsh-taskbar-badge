@@ -31,6 +31,10 @@ namespace DshTaskbarBadge {
         public int FormWidth;
         public int FormHeight;
         public long FormHandle;
+        public long LocateCount;
+        public long KeeperTicks;
+        public string KeeperError;
+        public bool Dragging;
     }
 
     sealed class BadgeForm : Form {
@@ -102,7 +106,14 @@ namespace DshTaskbarBadge {
         int badgeX;
         int badgeY;
         int anchorScore;
+        long locateCount;
+        long keeperTicks;
+        string keeperError = "";
         bool iconFound;
+        bool hasLastIcon;
+        int lastIconLeft;
+        int lastIconTop;
+        int lastIconSize;
         bool taskbarVisible;
         bool shown;
         bool disposed;
@@ -128,12 +139,22 @@ namespace DshTaskbarBadge {
         delegate bool WindowCallback(IntPtr window, IntPtr parameter);
 
         [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+        [DllImport("user32.dll")] static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+
+        // Per Monitor V2 keeps the badge aligned with the taskbar on mixed-DPI
+        // desktops; fall back to the system-aware default when unavailable.
+        static void EnablePerMonitorDpi() {
+            try { SetThreadDpiAwarenessContext(new IntPtr(-4)); } catch { }
+        }
+
         [DllImport("user32.dll")] static extern bool EnumWindows(WindowCallback callback, IntPtr parameter);
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr window);
         [DllImport("dwmapi.dll")] static extern int DwmGetWindowAttribute(IntPtr window, int attribute, out int value, int size);
         [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr window, uint command);
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int virtualKey);
+        [DllImport("user32.dll")] static extern bool GetCursorPos(out NativePoint point);
         [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr window, uint flags);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr window, StringBuilder name, int capacity);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string className, string windowName);
@@ -168,6 +189,7 @@ namespace DshTaskbarBadge {
 
         public Controller(int hostProcessId) {
             SetProcessDPIAware();
+            EnablePerMonitorDpi();
             hostPid = hostProcessId;
             ResolveOwner();
             StartKeeper();
@@ -265,9 +287,21 @@ namespace DshTaskbarBadge {
             keepKeeper = true;
             keeper = new Thread(delegate() {
                 var sinceCheck = 0;
+                var sinceLocate = 0;
                 while (keepKeeper) {
                     try {
+                        keeperTicks++;
                         if (shown && form != null && form.IsHandleCreated) {
+                            // Taskbar buttons move when the user reorders them. A badge
+                            // pinned to the old coordinates then floats over the wrong
+                            // icon. Track every ~16 ms while a button drag is in progress
+                            // (that is when the icon actually moves) and every ~256 ms
+                            // otherwise, so idle CPU stays near zero.
+                            var drag = IsTaskbarDrag();
+                            if (++sinceLocate >= (drag ? 1 : 16)) {
+                                sinceLocate = 0;
+                                RepositionBadge();
+                            }
                             OnUi(delegate() {
                                 SetWindowPos(form.Handle, HwndTopmost, 0, 0, 0, 0,
                                     SwpNoActivate | SwpNoMove | SwpNoSize);
@@ -276,6 +310,8 @@ namespace DshTaskbarBadge {
                                 // visible, and a blank frame is user-visible.
                                 RepaintBadge();
                             }, false);
+                        } else {
+                            sinceLocate = 0;
                         }
                         // The worker blocks on stdin, so nothing else can notice a
                         // dead parent: without this check an orphan lingers forever.
@@ -285,13 +321,50 @@ namespace DshTaskbarBadge {
                             // blocked in ReadLine, so a graceful shutdown never runs.
                             if (!ParentAlive()) Process.GetCurrentProcess().Kill();
                         }
-                    } catch { }
+                    } catch (Exception keeperFailure) {
+                        keeperError = keeperFailure.GetType().Name + ": " + keeperFailure.Message;
+                    }
                     Thread.Sleep(16);
                 }
             });
             keeper.IsBackground = true;
             keeper.Priority = ThreadPriority.AboveNormal;
             keeper.Start();
+        }
+
+        // Keep the overlay glued to the icon when the taskbar is rearranged or
+        // scales. A temporarily missing icon (mid-drag) keeps the last position
+        // rather than hiding, so the badge does not blink during the gesture.
+        void RepositionBadge() {
+            if (!shown || form == null || !form.IsHandleCreated || count <= 0) return;
+            int x, y, score, size;
+            if (!FindIcon(out x, out y, out score, out size)) return;
+            locateCount++;
+            int left, top, badge;
+            ComputePlacement(x, y, size, out left, out top, out badge);
+            anchorScore = score;
+            iconFound = true;
+            if (left == badgeX && top == badgeY && badge == badgeSize) return;
+            badgeX = left;
+            badgeY = top;
+            badgeSize = badge;
+            var value = count;
+            OnUi(delegate() {
+                ApplyBitmap(value, badge, left, top);
+                SetWindowPos(form.Handle, HwndTopmost, left, top, badge, badge,
+                    SwpNoActivate | SwpShowWindow);
+            }, false);
+        }
+
+        static void ComputePlacement(int x, int y, int size, out int left, out int top, out int badge) {
+            var screen = Screen.PrimaryScreen.Bounds;
+            // Match the Codex badge: a compact disc that sits mostly inside the
+            // icon's lower-right corner instead of hanging off it.
+            badge = Math.Max(14, (int)Math.Round(size * 0.50));
+            left = x + size - (int)Math.Round(size * 0.47);
+            top = y + size - (int)Math.Round(size * 0.55);
+            if (left + badge > screen.Right) left = screen.Right - badge;
+            if (top + badge > screen.Bottom) top = screen.Bottom - badge;
         }
 
         bool ParentAlive() {
@@ -337,6 +410,101 @@ namespace DshTaskbarBadge {
                 && Math.Abs(rect.Bottom - screen.Bottom) <= 4;
         }
 
+        // True while the user is holding the left button down near the taskbar,
+        // which is how a button drag/reorder looks from the outside.
+        bool IsTaskbarDrag() {
+            if ((GetAsyncKeyState(0x01) & 0x8000) == 0) return false;
+            NativeRect rect;
+            if (!GetTaskbarRect(out rect)) return false;
+            NativePoint point;
+            if (!GetCursorPos(out point)) return false;
+            return point.Y >= rect.Top - 32;
+        }
+
+        // Mean absolute RGB difference between the icon template and one candidate
+        // position in the captured taskbar strip. `step` trades accuracy for speed.
+        static int ScoreAt(int[] pixels, int width, int[] template, int iconSize,
+            int left, int top, int skipX, int skipY, int step) {
+            long difference = 0;
+            var sampled = 0;
+            for (var ty = 0; ty < iconSize; ty += step) {
+                var row = (top + ty) * width + left;
+                for (var tx = 0; tx < iconSize; tx += step) {
+                    var pixel = template[ty * iconSize + tx];
+                    if ((pixel >> 24 & 255) < 200) continue;
+                    if (tx >= skipX && ty >= skipY) continue;
+                    var candidate = pixels[row + tx];
+                    difference += Math.Abs((pixel >> 16 & 255) - (candidate >> 16 & 255));
+                    difference += Math.Abs((pixel >> 8 & 255) - (candidate >> 8 & 255));
+                    difference += Math.Abs((pixel & 255) - (candidate & 255));
+                    sampled += 3;
+                }
+            }
+            return sampled == 0 ? Int32.MaxValue : (int)(difference / sampled);
+        }
+
+        void RememberIcon(int left, int top, int size) {
+            hasLastIcon = true;
+            lastIconLeft = left;
+            lastIconTop = top;
+            lastIconSize = size;
+        }
+
+        // Re-locates the icon around the previous hit and captures only that
+        // neighbourhood. `left`/`top` are relative to the taskbar rect.
+        bool TryFastPath(NativeRect taskbar, int[] template, int iconSize, int skipX, int skipY,
+            out int x, out int y, out int score) {
+            x = 0;
+            y = 0;
+            score = Int32.MaxValue;
+            if (!hasLastIcon || lastIconSize != iconSize) return false;
+            var width = taskbar.Right - taskbar.Left;
+            var height = taskbar.Bottom - taskbar.Top;
+            var fromLeft = Math.Max(0, lastIconLeft - 180);
+            var toLeft = Math.Min(width - iconSize, lastIconLeft + 180);
+            var fromTop = Math.Max(0, lastIconTop - 24);
+            var toTop = Math.Min(height - iconSize, lastIconTop + 40);
+            if (toLeft < fromLeft || toTop < fromTop) return false;
+            var region = new NativeRect {
+                Left = taskbar.Left + fromLeft,
+                Top = taskbar.Top + fromTop,
+                Right = taskbar.Left + toLeft + iconSize,
+                Bottom = taskbar.Top + toTop + iconSize
+            };
+            using (var capture = CaptureTaskbar(region)) {
+                var pixels = ReadPixels(capture);
+                var regionWidth = capture.Width;
+                var regionHeight = capture.Height;
+                var best = Int32.MaxValue;
+                var bestLeft = -1;
+                var bestTop = -1;
+                for (var top = 0; top <= regionHeight - iconSize; top += 2) {
+                    for (var left = 0; left <= regionWidth - iconSize; left += 2) {
+                        var candidateScore = ScoreAt(pixels, regionWidth, template, iconSize, left, top, skipX, skipY, 2);
+                        if (candidateScore < best) {
+                            best = candidateScore;
+                            bestLeft = left;
+                            bestTop = top;
+                        }
+                    }
+                }
+                if (bestLeft < 0 || best > IconMatchThreshold) return false;
+                for (var top = Math.Max(0, bestTop - 2); top <= Math.Min(regionHeight - iconSize, bestTop + 2); top++) {
+                    for (var left = Math.Max(0, bestLeft - 2); left <= Math.Min(regionWidth - iconSize, bestLeft + 2); left++) {
+                        var candidateScore = ScoreAt(pixels, regionWidth, template, iconSize, left, top, skipX, skipY, 1);
+                        if (candidateScore < score) {
+                            score = candidateScore;
+                            x = region.Left + left;
+                            y = region.Top + top;
+                        }
+                    }
+                }
+                if (score > IconMatchThreshold) return false;
+                RememberIcon(x - taskbar.Left, y - taskbar.Top, iconSize);
+                return true;
+            }
+        }
+
         bool FindIcon(out int x, out int y, out int score, out int size) {
             x = 0; y = 0; score = Int32.MaxValue; size = 0;
             taskbarVisible = false;
@@ -356,21 +524,34 @@ namespace DshTaskbarBadge {
                 graphics.Clear(Color.Transparent);
                 graphics.DrawImage(ownerIcon, new Rectangle(0, 0, iconSize, iconSize));
                 var template = ReadPixels(scaled);
+                // The overlay sits on the icon's bottom-right corner, so those
+                // template pixels always contain our own badge instead of the
+                // icon. Ignore exactly that footprint or re-locating the icon
+                // fails while the badge is visible.
+                var skipX = iconSize - (int)Math.Round(iconSize * 0.45);
+                var skipY = iconSize - (int)Math.Round(iconSize * 0.62);
+                // Steady state: the button has not moved, so a small capture around
+                // the previous hit is enough. This keeps 30 Hz tracking cheap.
+                if (TryFastPath(rect, template, iconSize, skipX, skipY, out x, out y, out score)) return true;
 
                 using (var taskbar = CaptureTaskbar(rect)) {
                     var pixels = ReadPixels(taskbar);
                     var width = taskbar.Width;
                     var height = taskbar.Height;
-                    for (var top = 0; top <= height - iconSize; top++) {
-                        for (var left = 0; left <= width - iconSize; left++) {
+                    // Coarse pass at half resolution, then refine around the winner.
+                    var bestLeft = -1;
+                    var bestTop = -1;
+                    var bestScore = Int32.MaxValue;
+                    for (var top = 0; top <= height - iconSize; top += 2) {
+                        for (var left = 0; left <= width - iconSize; left += 2) {
                             long difference = 0;
                             var sampled = 0;
-                            for (var ty = 0; ty < iconSize; ty++) {
+                            for (var ty = 0; ty < iconSize; ty += 2) {
                                 var row = (top + ty) * width + left;
-                                for (var tx = 0; tx < iconSize; tx++) {
+                                for (var tx = 0; tx < iconSize; tx += 2) {
                                     var pixel = template[ty * iconSize + tx];
                                     if ((pixel >> 24 & 255) < 200) continue;
-                                    if (tx >= iconSize - 10 && ty >= iconSize - 17) continue;
+                                    if (tx >= skipX && ty >= skipY) continue;
                                     var candidate = pixels[row + tx];
                                     difference += Math.Abs((pixel >> 16 & 255) - (candidate >> 16 & 255));
                                     difference += Math.Abs((pixel >> 8 & 255) - (candidate >> 8 & 255));
@@ -380,21 +561,57 @@ namespace DshTaskbarBadge {
                             }
                             if (sampled == 0) continue;
                             var candidateScore = (int)(difference / sampled);
-                            if (candidateScore < score) {
-                                score = candidateScore;
-                                x = left + rect.Left;
-                                y = top + rect.Top;
+                            if (candidateScore < bestScore) {
+                                bestScore = candidateScore;
+                                bestLeft = left;
+                                bestTop = top;
+                            }
+                        }
+                    }
+                    if (bestLeft >= 0) {
+                        var fromLeft = Math.Max(0, bestLeft - 2);
+                        var toLeft = Math.Min(width - iconSize, bestLeft + 2);
+                        var fromTop = Math.Max(0, bestTop - 2);
+                        var toTop = Math.Min(height - iconSize, bestTop + 2);
+                        for (var top = fromTop; top <= toTop; top++) {
+                            for (var left = fromLeft; left <= toLeft; left++) {
+                                long difference = 0;
+                                var sampled = 0;
+                                for (var ty = 0; ty < iconSize; ty++) {
+                                    var row = (top + ty) * width + left;
+                                    for (var tx = 0; tx < iconSize; tx++) {
+                                        var pixel = template[ty * iconSize + tx];
+                                        if ((pixel >> 24 & 255) < 200) continue;
+                                        if (tx >= skipX && ty >= skipY) continue;
+                                        var candidate = pixels[row + tx];
+                                        difference += Math.Abs((pixel >> 16 & 255) - (candidate >> 16 & 255));
+                                        difference += Math.Abs((pixel >> 8 & 255) - (candidate >> 8 & 255));
+                                        difference += Math.Abs((pixel & 255) - (candidate & 255));
+                                        sampled += 3;
+                                    }
+                                }
+                                if (sampled == 0) continue;
+                                var candidateScore = (int)(difference / sampled);
+                                if (candidateScore < score) {
+                                    score = candidateScore;
+                                    x = left + rect.Left;
+                                    y = top + rect.Top;
+                                }
                             }
                         }
                     }
                 }
             }
+            if (score <= IconMatchThreshold) RememberIcon(x - rect.Left, y - rect.Top, iconSize);
             return score <= IconMatchThreshold;
         }
 
         static Bitmap DrawBadge(int value, int size) {
             var label = value > 99 ? "99+" : value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-            var bitmap = new Bitmap(size, size, PixelFormat.Format32bppArgb);
+            // UpdateLayeredWindow with AC_SRC_ALPHA expects PREMULTIPLIED pixels.
+            // A straight-alpha surface gives antialiased edges a dark halo, so the
+            // badge is composed directly into a premultiplied surface.
+            var bitmap = new Bitmap(size, size, PixelFormat.Format32bppPArgb);
             using (var graphics = Graphics.FromImage(bitmap)) {
                 graphics.SmoothingMode = SmoothingMode.AntiAlias;
                 graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
@@ -403,14 +620,16 @@ namespace DshTaskbarBadge {
                 using (var fill = new SolidBrush(Color.FromArgb(238, 24, 24, 27))) {
                     graphics.FillEllipse(fill, bounds);
                 }
-                var fontSize = label.Length == 1 ? size * 0.78f : label.Length == 2 ? size * 0.60f : size * 0.46f;
+                var fontSize = label.Length == 1 ? size * 0.94f : label.Length == 2 ? size * 0.68f : size * 0.52f;
                 using (var font = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Pixel))
                 using (var white = new SolidBrush(Color.White))
                 using (var format = new StringFormat(StringFormat.GenericTypographic)) {
                     format.Alignment = StringAlignment.Center;
                     format.LineAlignment = StringAlignment.Center;
-                    format.FormatFlags |= StringFormatFlags.NoWrap;
-                    graphics.DrawString(label, font, white, new RectangleF(0, 0, size, size), format);
+                    format.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
+                    // GenericTypographic leaves room for descenders; pull the glyph up
+                    // so single digits sit optically centred in the disc.
+                    graphics.DrawString(label, font, white, new RectangleF(0, -size * 0.04f, size, size), format);
                 }
             }
             return bitmap;
@@ -462,6 +681,7 @@ namespace DshTaskbarBadge {
             // The worker thread blocks on stdin, so the form needs its own STA
             // thread running a message pump or WM_PAINT is never dispatched.
             uiThread = new Thread(delegate() {
+                EnablePerMonitorDpi();
                 form = new BadgeForm();
                 form.Repaint = delegate() { RepaintBadge(); };
                 form.CreateControl();
@@ -525,14 +745,8 @@ namespace DshTaskbarBadge {
                 iconFound = FindIcon(out x, out y, out score, out size);
                 anchorScore = score;
                 if (iconFound) {
-                    var screen = Screen.PrimaryScreen.Bounds;
-                    var badge = Math.Max(16, (int)Math.Round(size * 0.56));
-                    var offsetX = (int)Math.Round(size * 0.40);
-                    var offsetY = (int)Math.Round(size * 0.58);
-                    var left = x + size - offsetX;
-                    var top = y + size - offsetY;
-                    if (left + badge > screen.Right) left = screen.Right - badge;
-                    if (top + badge > screen.Bottom) top = screen.Bottom - badge;
+                    int left, top, badge;
+                    ComputePlacement(x, y, size, out left, out top, out badge);
                     ShowBadge(requestedCount, left, top, badge);
                 } else {
                     HideBadge();
@@ -540,9 +754,9 @@ namespace DshTaskbarBadge {
             } else if (requestedCount == 0) {
                 HideBadge();
                 iconFound = false;
-            } else {
-                iconFound = false;
             }
+            // requestedCount < 0 is a status-only probe: report the current
+            // state without changing what is on screen.
 
             NativeRect visibleTaskbar;
             taskbarVisible = GetTaskbarRect(out visibleTaskbar);
@@ -587,6 +801,10 @@ namespace DshTaskbarBadge {
                 FormWidth = formWidth,
                 FormHeight = formHeight,
                 FormHandle = form != null && form.IsHandleCreated ? form.Handle.ToInt64() : 0,
+                LocateCount = locateCount,
+                KeeperTicks = keeperTicks,
+                KeeperError = keeperError,
+                Dragging = IsTaskbarDrag(),
             };
         }
 

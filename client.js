@@ -88,11 +88,23 @@ window.__ModuleLoader__.load({
           });
           const unsubscribeConnection = ctx.connection.generation.subscribe(schedule);
           // A taskbar hover preview can briefly focus the window. Treat only
-          // deliberate pointer input inside the page as an acknowledgement.
+          // deliberate input as an acknowledgement: a pointer press inside the
+          // page, or the page becoming visible again (restore from the taskbar).
+          const onVisibility = () => {
+            if (document.visibilityState !== 'visible') {
+              schedule();
+              return;
+            }
+            // The visibility change can arrive just before the window regains
+            // focus; let the focus settle before publishing the activation.
+            setTimeout(() => {
+              if (!disposed && document.visibilityState === 'visible') activate();
+            }, 300);
+          };
           window.addEventListener('focus', schedule);
           window.addEventListener('blur', schedule);
           document.addEventListener('pointerdown', activate, true);
-          document.addEventListener('visibilitychange', schedule);
+          document.addEventListener('visibilitychange', onVisibility);
           const heartbeat = setInterval(schedule, 15000);
           schedule();
 
@@ -104,7 +116,7 @@ window.__ModuleLoader__.load({
             window.removeEventListener('focus', schedule);
             window.removeEventListener('blur', schedule);
             document.removeEventListener('pointerdown', activate, true);
-            document.removeEventListener('visibilitychange', schedule);
+            document.removeEventListener('visibilitychange', onVisibility);
             // Mark this view inactive; revision rejects earlier in-flight messages.
             void ctx.connection.rpc.call('/api', 'taskbar-badge/presence',
               { protocol: 2, clientId, revision: ++revision, desktop, focused: false, activated: false, sessionIds: [] }).catch(() => {});

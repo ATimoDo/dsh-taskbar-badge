@@ -1,45 +1,60 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { CompletionState, validPresence } from '../completion-state.js';
+import { observeCompletedTurns } from '../completed-turns.js';
 
 const presence = (clientId, sessionIds, extra = {}) => ({
   protocol: 2, clientId, revision: 1, focused: true, desktop: true, activated: false, sessionIds, ...extra,
 });
 
-test('idle baseline and repeated idle never invent completions', () => {
+const session = { id: 'session-a', header: {} };
+const reply = turn => ({ type: 'assistant/message', time: 1,
+  data: { turn, step: 1, message: { role: 'assistant', content: [{ type: 'text', text: 'answer' }] }, stream: [] } });
+const end = turn => ({ type: 'turn/end', time: 2, data: { turn, reason: { kind: 'completed' } } });
+
+test('the badge counts unread conversations, not finished rounds', () => {
   const state = new CompletionState();
-  state.observe('one', false);
-  assert.equal(state.count, 0);
-  state.observe('one', true);
-  state.observe('one', false);
-  state.observe('one', false);
-  assert.equal(state.count, 1);
-  state.observe('two', true);
-  state.observe('two', false);
+  assert.equal(state.complete('one', 1), true);
+  assert.equal(state.complete('one', 2), false);
+  assert.equal(state.complete('two', 7), true);
   assert.equal(state.count, 2);
+  assert.equal(state.unread.size, 2);
 });
 
-test('focus alone never clears unread; an activation clears only selected sessions', () => {
+test('the same round is never counted twice', () => {
   const state = new CompletionState();
-  for (const id of ['one', 'two']) {
-    state.observe(id, true);
-    state.observe(id, false);
-  }
-  const focused = presence('view-one', ['one'], { revision: 2 });
+  assert.equal(state.complete('one', 1), true);
+  assert.equal(state.complete('one', 1), false);
+  assert.equal(state.count, 1);
+});
+
+test('focus alone never clears; opening a conversation clears only that conversation', () => {
+  const state = new CompletionState();
+  state.complete('one', 1);
+  state.complete('two', 1);
+  const focused = presence('view', ['one'], { revision: 2 });
   state.presence(focused, 100);
   assert.equal(state.acknowledge(focused, 100), false);
   assert.equal(state.count, 2);
 
-  const clicked = presence('view-one', ['one'], { revision: 3, activated: true });
+  const clicked = presence('view', ['one'], { revision: 3, activated: true });
   assert.equal(state.presence(clicked, 100), true);
   assert.equal(state.acknowledge(clicked, 100), true);
-  assert.deepEqual([...state.unread], ['two']);
+  assert.equal(state.count, 1);
+  assert.equal(state.unread.has('two'), true);
+});
+
+test('mark all read clears every conversation', () => {
+  const state = new CompletionState();
+  state.complete('one', 1);
+  state.complete('two', 3);
+  assert.equal(state.clearAll(), 2);
+  assert.equal(state.count, 0);
 });
 
 test('unfocused or expired activation cannot clear unread', () => {
   const state = new CompletionState();
-  state.observe('one', true);
-  state.observe('one', false);
+  state.complete('one', 1);
   const blurred = presence('blurred', ['one'], { focused: false, activated: true });
   state.presence(blurred, 0);
   assert.equal(state.acknowledge(blurred, 0), false);
@@ -56,44 +71,45 @@ test('stale requests cannot activate an older view', () => {
   const state = new CompletionState();
   state.presence(presence('view', ['one'], { revision: 2, focused: false }), 0);
   assert.equal(state.presence(presence('view', ['one'], { revision: 1, activated: true }), 1), false);
-  state.observe('one', true);
-  state.observe('one', false);
+  state.complete('one', 1);
   assert.equal(state.acknowledge(presence('view', ['one'], { revision: 1, activated: true }), 1), false);
   assert.equal(state.count, 1);
 });
 
-test('another window can activate its own session without undoing a blur', () => {
+test('a focused view is already watching its own session', () => {
   const state = new CompletionState();
-  state.presence(presence('blurred', ['one'], { focused: false }), 0);
-  state.observe('one', true);
-  state.observe('one', false);
+  state.presence(presence('view', ['one']), 0);
+  assert.equal(state.isWatching('one', 0), true);
+  assert.equal(state.isWatching('two', 0), false);
+  assert.equal(state.isWatching('one', 31_000), false);
+
+  const blurred = presence('view', ['one'], { revision: 2, focused: false });
+  state.presence(blurred, 31_000);
+  assert.equal(state.isWatching('one', 31_000), false);
+});
+
+test('forgetting a session drops its unread entry', () => {
+  const state = new CompletionState();
+  state.complete('one', 1);
+  state.complete('two', 1);
+  assert.equal(state.forget('one'), true);
   assert.equal(state.count, 1);
-  const other = presence('other-view', ['one'], { activated: true });
-  assert.equal(state.presence(other, 1), true);
-  assert.equal(state.acknowledge(other, 1), true);
-  assert.equal(state.count, 0);
+  assert.equal(state.unread.has('one'), false);
 });
 
-test('focused loopback browser activation also acknowledges a viewed session', () => {
+test('unread state round-trips through restore and toJSON', () => {
   const state = new CompletionState();
-  state.observe('one', true);
-  state.observe('one', false);
-  const browser = presence('browser', ['one'], { desktop: false, activated: true });
-  state.presence(browser, 0);
-  assert.equal(state.acknowledge(browser, 0), true);
-  assert.equal(state.count, 0);
-});
-
-test('new run and deletion remove obsolete unread state', () => {
-  const state = new CompletionState();
-  state.observe('one', true);
-  state.observe('one', false);
-  state.observe('one', true);
-  assert.equal(state.count, 0);
-  state.observe('one', false);
-  state.forget('one');
-  assert.equal(state.count, 0);
-  assert.equal(state.running.has('one'), false);
+  state.complete('one', 4, 1000);
+  state.complete('two', 1, 2000);
+  const saved = state.toJSON();
+  const restored = new CompletionState();
+  restored.restore(saved);
+  assert.equal(restored.count, 2);
+  assert.equal(restored.unread.get('one').turn, 4);
+  // A newer round for the same conversation replaces the stored turn.
+  restored.restore([{ sessionId: 'one', turn: 9, at: 3000 }]);
+  assert.equal(restored.unread.get('one').turn, 9);
+  assert.equal(restored.count, 2);
 });
 
 test('invalid or oversized presence is rejected', () => {
@@ -107,6 +123,28 @@ test('invalid or oversized presence is rejected', () => {
     assert.equal(validPresence(value), false);
 });
 
+test('the runtime pipeline counts conversations and skips the watched one', () => {
+  const state = new CompletionState();
+  const observe = observeCompletedTurns(({ sessionId, turn, at }) => {
+    if (state.isWatching(sessionId)) return;
+    state.complete(sessionId, turn, at);
+  });
+  observe(session, reply(1)); observe(session, end(1));
+  observe(session, reply(2)); observe(session, end(2));
+  assert.equal(state.count, 1);
+
+  // The conversation is on screen: the next answer is already seen.
+  state.presence(presence('viewer', ['session-a']), Date.now());
+  observe(session, reply(3)); observe(session, end(3));
+  assert.equal(state.count, 1);
+
+  // Looking away brings the conversation back for the next round.
+  state.presence(presence('viewer', ['session-a'], { revision: 2, focused: false }), Date.now());
+  observe(session, reply(4)); observe(session, end(4));
+  assert.equal(state.count, 1);
+  assert.equal(state.lastCompletion.turn, 4);
+});
+
 test('presence reports only real view changes', () => {
   const state = new CompletionState();
   assert.equal(state.presence(presence('view', ['one']), 0), true);
@@ -114,4 +152,20 @@ test('presence reports only real view changes', () => {
   assert.equal(state.presence(presence('view', ['one'], { revision: 3, activated: true }), 2), true);
   assert.equal(state.presence(presence('view', ['two'], { revision: 4 }), 3), true);
   assert.equal(state.presence(presence('view', ['two'], { revision: 5, focused: false }), 4), true);
+});
+
+test('foreground acknowledgement clears only the conversations the visible view shows', () => {
+  const state = new CompletionState();
+  state.complete('one', 1);
+  state.complete('two', 1);
+  state.complete('three', 1);
+  const focused = presence('view', ['one'], { revision: 2 });
+  state.presence(focused, 100);
+  state.presence(presence('other', ['two'], { revision: 1, focused: false }), 100);
+  assert.equal(state.acknowledgeWatched(200), true);
+  assert.equal(state.count, 2);
+  assert.equal(state.unread.has('one'), false);
+  assert.equal(state.unread.has('two'), true);
+  assert.equal(state.unread.has('three'), true);
+  assert.equal(state.acknowledgeWatched(200), false);
 });

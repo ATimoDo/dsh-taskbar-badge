@@ -46,6 +46,8 @@
     "native-badge.ps1",
     "TaskbarBadge.cs",
     "completion-state.js",
+    "completed-turns.js",
+    "unread-store.js",
     "cordis.patch.yml",
     "locale",
     "docs",
