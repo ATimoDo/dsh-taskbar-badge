@@ -1,6 +1,6 @@
 {
   "name": "dsh-taskbar-badge",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "description": "Show unread completed sessions as a counter on the Windows taskbar icon.",
   "type": "module",
   "license": "MIT",
