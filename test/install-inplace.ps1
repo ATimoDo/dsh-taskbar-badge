@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
-$root = 'C:\Users\29378\Documents\deepseek-harness\default-workspace\dsh-taskbar-badge\test'
+$root = Join-Path $PSScriptRoot 'local-test'
+if (-not (Test-Path -LiteralPath $root)) { New-Item -ItemType Directory -Force -Path $root | Out-Null }
 $res = 'D:\Apps\DeepSeek Harness\resources'
 $target = Join-Path $res 'app.asar'
 $source = Join-Path $root 'app.asar.patched'

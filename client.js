@@ -113,11 +113,11 @@ window.__ModuleLoader__.load({
           const heartbeat = setInterval(schedule, 15000);
           schedule();
 
-          // Codex-style 16x16 transparent overlay: a dark disc with a white
-          // numeral; Windows anchors it to the taskbar icon's lower-right.
-          // The disc sits up and left inside the canvas (extra transparent
-          // room on the right and bottom) so it reads as part of the icon
-          // instead of hanging off its corner.
+          // Codex-style 16x16 overlay, matching Chromium's Windows taskbar
+          // badge: the #26252D disc fills the whole canvas so Windows anchors
+          // it flush with the icon's lower-right corner. The numeral uses the
+          // regular-weight UI font, is auto-sized to fit a 10px box, and is
+          // centred by its ink bounds instead of its em box.
           const drawBadge = value => {
             const canvas = document.createElement('canvas');
             canvas.width = 16;
@@ -128,18 +128,30 @@ window.__ModuleLoader__.load({
             context.clearRect(0, 0, 16, 16);
             context.fillStyle = '#26252D';
             context.beginPath();
-            context.arc(7, 7, 6, 0, Math.PI * 2);
+            context.arc(8, 8, 8, 0, Math.PI * 2);
             context.fill();
             context.fillStyle = '#FFFFFF';
-            const fontSize = label.length === 1 ? 12 : label.length === 2 ? 8.5 : 6;
-            context.font = '700 ' + fontSize + 'px "Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif';
+            const family = '"Segoe UI", "Microsoft YaHei UI", system-ui, sans-serif';
             context.textAlign = 'center';
-            context.textBaseline = 'middle';
-            context.fillText(label, 7, 7.6);
+            context.textBaseline = 'alphabetic';
+            let fontSize = 24;
+            let metrics;
+            for (;;) {
+              context.font = '400 ' + fontSize + 'px ' + family;
+              metrics = context.measureText(label);
+              const width = metrics.actualBoundingBoxLeft + metrics.actualBoundingBoxRight;
+              const height = metrics.actualBoundingBoxAscent + metrics.actualBoundingBoxDescent;
+              if (fontSize <= 7 || (width <= 10 && height <= 10)) break;
+              fontSize--;
+            }
+            const x = 8 - (metrics.actualBoundingBoxRight - metrics.actualBoundingBoxLeft) / 2;
+            const y = 8 + (metrics.actualBoundingBoxAscent - metrics.actualBoundingBoxDescent) / 2;
+            context.fillText(label, x, y);
             return canvas.toDataURL('image/png');
           };
           let badgeTimer;
           let shownCount = -1;
+          let lastPaintAt = 0;
           const syncShellBadge = async () => {
             if (!shellBadge || disposed) return;
             try {
@@ -150,8 +162,11 @@ window.__ModuleLoader__.load({
               const count = Number(result?.count ?? result?.value?.count ?? 0);
               const paint = result?.paint ?? result?.value?.paint;
               if (paint === false) return;
-              if (!Number.isFinite(count) || count === shownCount) return;
+              if (!Number.isFinite(count)) return;
+              const now = Date.now();
+              if (count === shownCount && now - lastPaintAt < 4000) return;
               shownCount = count;
+              lastPaintAt = now;
               const image = count > 0 ? drawBadge(count) : null;
               await shellBadge.set(image, count > 0 ? `${count} 个未读会话` : '');
             } catch {
@@ -167,7 +182,6 @@ window.__ModuleLoader__.load({
             disposed = true;
             clearInterval(heartbeat);
             if (badgeTimer) clearInterval(badgeTimer);
-            if (shellBadge) void shellBadge.set(null, '').catch(() => {});
             unsubscribe();
             unsubscribeConnection();
             window.removeEventListener('focus', schedule);

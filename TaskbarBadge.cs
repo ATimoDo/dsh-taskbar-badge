@@ -617,11 +617,16 @@ namespace DshTaskbarBadge {
                 graphics.TextRenderingHint = TextRenderingHint.AntiAliasGridFit;
                 graphics.Clear(Color.Transparent);
                 var bounds = new RectangleF(0.5f, 0.5f, size - 1f, size - 1f);
-                using (var fill = new SolidBrush(Color.FromArgb(238, 24, 24, 27))) {
+                // Same opaque disc as the shell overlay: the Windows 10 badge
+                // background used by Chromium/Codex.
+                using (var fill = new SolidBrush(Color.FromArgb(255, 38, 37, 45))) {
                     graphics.FillEllipse(fill, bounds);
                 }
-                var fontSize = label.Length == 1 ? size * 0.94f : label.Length == 2 ? size * 0.68f : size * 0.52f;
-                using (var font = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Pixel))
+                // Chromium's Windows taskbar badge uses the regular-weight UI
+                // font and shrinks the text until it fits a 10/16 box. Keep the
+                // same proportions for the layered-window fallback.
+                var fontSize = label.Length == 1 ? size * 0.84f : label.Length == 2 ? size * 0.60f : size * 0.46f;
+                using (var font = new Font("Segoe UI", fontSize, FontStyle.Regular, GraphicsUnit.Pixel))
                 using (var white = new SolidBrush(Color.White))
                 using (var format = new StringFormat(StringFormat.GenericTypographic)) {
                     format.Alignment = StringAlignment.Center;
@@ -629,7 +634,7 @@ namespace DshTaskbarBadge {
                     format.FormatFlags |= StringFormatFlags.NoWrap | StringFormatFlags.NoClip;
                     // GenericTypographic leaves room for descenders; pull the glyph up
                     // so single digits sit optically centred in the disc.
-                    graphics.DrawString(label, font, white, new RectangleF(0, -size * 0.04f, size, size), format);
+                    graphics.DrawString(label, font, white, new RectangleF(0, -size * 0.03f, size, size), format);
                 }
             }
             return bitmap;

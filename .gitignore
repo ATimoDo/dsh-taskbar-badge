@@ -4,3 +4,4 @@ test/*.txt
 *.log
 .DS_Store
 test/app.asar.orig-backup
+test/local-test/

@@ -119,6 +119,7 @@ export class CompletionState {
     for (const [clientId, client] of this.clients) {
       if (now - client.seenAt > CLIENT_TTL_MS) this.clients.delete(clientId);
     }
+    if (this.badgeOwner !== null && !this.clients.has(this.badgeOwner)) this.badgeOwner = null;
   }
 
   get count() {
@@ -142,6 +143,10 @@ export class CompletionState {
   ownsBadge(clientId, now = Date.now()) {
     const client = this.clients.get(clientId);
     if (!client || now - client.seenAt > CLIENT_TTL_MS) return false;
+    if (this.badgeOwner !== null) {
+      const owner = this.clients.get(this.badgeOwner);
+      if (!owner || now - owner.seenAt > CLIENT_TTL_MS) this.badgeOwner = null;
+    }
     return this.badgeOwner === null || this.badgeOwner === clientId;
   }
 

@@ -40,7 +40,7 @@ CLI（无界面或自定义 profile）：
 dsh plugin --profile <name> add github:ATimoDo/dsh-taskbar-badge
 ```
 
-发布到 npm 之后，也可以直接用包名 `dsh-taskbar-badge` 安装。
+也可以直接用包名 `dsh-taskbar-badge` 从 npm 安装（`v1.0.1`）。
 
 在插件管理中停用或卸载即可去掉角标；停用会清理角标并停止辅助进程。
 
