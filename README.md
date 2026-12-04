@@ -40,9 +40,19 @@ CLI (headless or custom profiles):
 dsh plugin --profile <name> add github:ATimoDo/dsh-taskbar-badge
 ```
 
-The bare name `dsh-taskbar-badge` installs the same bundle from npm (`v1.0.5`).
+The bare name `dsh-taskbar-badge` installs the same bundle from npm (`v1.1.0`).
 
 Disable or uninstall it in Plugin Manager to remove the badge; disabling clears it and stops the helper process.
+
+## Badge style
+
+Open **Plugins** → **dsh-taskbar-badge** for the bundle's **Badge style** section; hosts that expose the Settings plugin item show the same editor there. It edits:
+
+- horizontal and vertical offset inside the 16×16 overlay;
+- disc size in pixels (6–16);
+- disc background and numeral color.
+
+Defaults reproduce the Codex-style badge: a 16 px `#26252D` disc centred in the overlay with a white numeral. Values apply to the native taskbar overlay immediately after saving. Offsets are clamped so the disc stays inside the 16 px canvas; leave room for movement by reducing the size below 16 px.
 
 ## How it works
 

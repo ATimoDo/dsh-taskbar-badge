@@ -1,1 +1,1 @@
-export { name, inject, apply } from './runtime.js';
+export { name, inject, Config, apply } from './runtime.js';

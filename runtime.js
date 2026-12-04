@@ -1,3 +1,4 @@
+import z from '@deepseek-ai/schemastery';
 import { CompletionState, validPresence } from './completion-state.js';
 import { observeCompletedTurns } from './completed-turns.js';
 import { NativeBadge } from './native-badge.js';
@@ -6,7 +7,60 @@ import { defaultUnreadFile, loadUnread, saveUnread } from './unread-store.js';
 export const name = 'taskbar-badge';
 export const inject = ['connection', 'tools'];
 
-export function apply(ctx) {
+const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+
+export const DEFAULT_BADGE_STYLE = Object.freeze({
+  offsetX: 0,
+  offsetY: 0,
+  size: 16,
+  background: '#26252D',
+  foreground: '#FFFFFF',
+});
+
+export const Config = z.object({
+  offsetX: z.number().min(-8).max(8).default(0).volatile(),
+  offsetY: z.number().min(-8).max(8).default(0).volatile(),
+  size: z.natural().min(6).max(16).default(16).volatile(),
+  background: z.string().pattern(HEX_COLOR).default('#26252D').volatile(),
+  foreground: z.string().pattern(HEX_COLOR).default('#FFFFFF').volatile(),
+});
+
+const clampInt = (value, min, max, fallback) => {
+  const number = Math.round(Number(value));
+  return Number.isFinite(number) ? Math.min(max, Math.max(min, number)) : fallback;
+};
+
+const color = (value, fallback) =>
+  typeof value === 'string' && HEX_COLOR.test(value) ? value.toUpperCase() : fallback;
+
+function normalizeStyle(input) {
+  const size = clampInt(input?.size, 6, 16, DEFAULT_BADGE_STYLE.size);
+  const room = Math.max(0, Math.floor(8 - size / 2));
+  return {
+    offsetX: clampInt(input?.offsetX, -room, room, 0),
+    offsetY: clampInt(input?.offsetY, -room, room, 0),
+    size,
+    background: color(input?.background, DEFAULT_BADGE_STYLE.background),
+    foreground: color(input?.foreground, DEFAULT_BADGE_STYLE.foreground),
+  };
+}
+
+export function apply(ctx, config = {}) {
+  const live = (field, fallback) => {
+    try {
+      if (field !== null && typeof field === 'object' && typeof field.get === 'function') return field.get();
+      return field ?? fallback;
+    } catch {
+      return fallback;
+    }
+  };
+  const badgeStyle = () => normalizeStyle({
+    offsetX: live(config.offsetX, 0),
+    offsetY: live(config.offsetY, 0),
+    size: live(config.size, DEFAULT_BADGE_STYLE.size),
+    background: live(config.background, DEFAULT_BADGE_STYLE.background),
+    foreground: live(config.foreground, DEFAULT_BADGE_STYLE.foreground),
+  });
   if (process.platform !== 'win32') return;
   const state = new CompletionState();
   const unreadFile = defaultUnreadFile();
@@ -101,7 +155,7 @@ export function apply(ctx) {
           if (acknowledged) scheduleSave();
           if (changed || acknowledged) void synchronize();
           return Response.json({ type: 'server-response', rpcId: message.rpcId,
-            result: { ok: true, value: { count: state.count, paint: state.ownsBadge(message.payload.clientId) } } });
+            result: { ok: true, value: { count: state.count, paint: state.ownsBadge(message.payload.clientId), style: badgeStyle() } } });
         },
       }),
       ctx.tools.register({
@@ -135,6 +189,7 @@ export function apply(ctx) {
               sessions: client.sessionIds.length,
             })),
             protocolVersion: 2,
+            style: badgeStyle(),
             activationCount: state.activationCount,
             lastActivation: state.lastActivation,
             native: {
