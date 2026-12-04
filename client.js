@@ -218,9 +218,9 @@ window.__ModuleLoader__.load({
 
           // The bundle's own configuration page (Plugins -> dsh-taskbar-badge)
           // and the Settings -> Plugins configuration card share this editor.
-          const BadgeStyleSettings = props => {
-            const form = props?.form;
-            const state = form?.state;
+          const BadgeStyleEditor = props => {
+            const state = props?.state;
+            const mutate = props?.mutate;
             const ready = state?.status === 'ready' && state.value !== undefined && state.value !== null;
             const [draft, setDraft] = React.useState(() => normalizeStyle(state?.value));
             const [busy, setBusy] = React.useState(false);
@@ -274,7 +274,7 @@ window.__ModuleLoader__.load({
               setBusy(true);
               setMessage('');
               try {
-                const accepted = await form.mutate(ops, state.revision);
+                const accepted = await mutate(ops, state.revision);
                 setMessage(accepted ? L.saved : L.rejected);
                 if (accepted) {
                   setDraft(target);
@@ -356,17 +356,59 @@ window.__ModuleLoader__.load({
               ]),
             ]);
           };
+          const BadgeStyleSettings = props => React.createElement(BadgeStyleEditor, {
+            view: props?.view, state: props?.form?.state, mutate: props?.form?.mutate,
+          });
+          const ConnectedBadgeStyleSection = ({ configForms }) => {
+            const form = configForms.get('dsh-taskbar-badge');
+            const state = React.useSyncExternalStore(
+              listener => form.subscribe(listener),
+              () => form.getSnapshot(),
+              () => form.getSnapshot(),
+            );
+            return React.createElement(BadgeStyleEditor, {
+              view: 'page', state, mutate: (ops, revision) => form.mutate(ops, revision),
+            });
+          };
+          const BadgeStyleSection = () => {
+            const configForms = typeof ctx.get === 'function' ? ctx.get('configForms') : undefined;
+            if (configForms === undefined) {
+              return React.createElement(BadgeStyleEditor, { view: 'page', state: undefined, mutate: undefined });
+            }
+            return React.createElement(ConnectedBadgeStyleSection, { configForms });
+          };
           const configDisposers = [];
           const registerConfig = (name, key) => {
             try {
-              const dispose = ctx.slots.register({ name, key }, BadgeStyleSettings);
+              // Wait for the owner to declare the slot: a client plugin can start
+              // before the Plugins page has declared plugins.bundle.config.
+              const dispose = ctx.slots.inject(name, () => {
+                const unregister = ctx.slots.register({ name, key }, BadgeStyleSettings);
+                if (typeof unregister === 'function') configDisposers.push(unregister);
+                return unregister;
+              });
               if (typeof dispose === 'function') configDisposers.push(dispose);
             } catch (error) {
               console.debug('taskbar-badge: configuration page unavailable', error);
             }
           };
           registerConfig('plugins.bundle.config', 'dsh-taskbar-badge');
-          registerConfig('settings.plugin.item', 'dsh-taskbar-badge');
+          try {
+            const dispose = ctx.slots.inject('settings.section', () => {
+              const unregister = ctx.slots.register({
+                name: 'settings.section',
+                id: 'taskbar-badge',
+                order: 30,
+                label: () => /^zh/i.test(document.documentElement.lang || navigator.language || '')
+                  ? '任务栏角标' : 'Taskbar badge',
+              }, BadgeStyleSection);
+              if (typeof unregister === 'function') configDisposers.push(unregister);
+              return unregister;
+            });
+            if (typeof dispose === 'function') configDisposers.push(dispose);
+          } catch (error) {
+            console.debug('taskbar-badge: settings section unavailable', error);
+          }
           if (shellBadge) {
             void syncShellBadge();
             badgeTimer = setInterval(syncShellBadge, 800);

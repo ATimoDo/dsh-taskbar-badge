@@ -40,13 +40,13 @@ CLI（无界面或自定义 profile）：
 dsh plugin --profile <name> add github:ATimoDo/dsh-taskbar-badge
 ```
 
-也可以直接用包名 `dsh-taskbar-badge` 从 npm 安装（`v1.1.0`）。
+也可以直接用包名 `dsh-taskbar-badge` 从 npm 安装（`v1.1.1`）。
 
 在插件管理中停用或卸载即可去掉角标；停用会清理角标并停止辅助进程。
 
 ## 角标样式
 
-打开 **插件** → **dsh-taskbar-badge**，里面有 **角标样式** 配置；如果宿主提供“设置 → 插件”入口，同一编辑器也会出现在那里。可调：
+打开 **设置** → **任务栏角标**，或 **插件** → **dsh-taskbar-badge**，里面有 **角标样式** 配置。可调：
 
 - 16×16 覆盖层内的水平和垂直偏移；
 - 圆盘大小（6–16 像素）；
