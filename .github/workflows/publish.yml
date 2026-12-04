@@ -37,6 +37,13 @@ jobs:
       # an empty token into .npmrc, and npm would try token auth instead of the
       # OIDC trusted-publisher exchange (usually surfacing as a bare 404 PUT).
       - name: Publish
-        run: npm publish --provenance --access public
+        run: |
+          npm publish --provenance --access public 2>&1 | tee /tmp/npm-publish.log
+          status=${PIPESTATUS[0]}
+          if [ "$status" -ne 0 ]; then
+            message=$(tail -n 20 /tmp/npm-publish.log | tr '\n' ' ' | cut -c1-1800)
+            echo "::error title=npm-publish-failed::$message"
+          fi
+          exit $status
         env:
           NPM_CONFIG_PROVENANCE: 'true'
