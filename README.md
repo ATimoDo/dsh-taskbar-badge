@@ -40,7 +40,7 @@ CLI (headless or custom profiles):
 dsh plugin --profile <name> add github:ATimoDo/dsh-taskbar-badge
 ```
 
-The bare name `dsh-taskbar-badge` installs the same bundle from npm (`v1.0.1`).
+The bare name `dsh-taskbar-badge` installs the same bundle from npm (`v1.0.2`).
 
 Disable or uninstall it in Plugin Manager to remove the badge; disabling clears it and stops the helper process.
 
