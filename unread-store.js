@@ -1,14 +1,74 @@
-import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 
 const MAX_ENTRIES = 200;
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
-/** `~/.dsh/taskbar-badge/unread.json`, overridable for tests. */
-export function defaultUnreadFile() {
-  const home = process.env.DSH_HOME || join(homedir(), '.dsh');
-  return join(home, 'taskbar-badge', 'unread.json');
+function dshHome() {
+  return process.env.DSH_HOME || join(homedir(), '.dsh');
+}
+
+/**
+ * Profile name this Host was started for. Several profiles share one DSH_HOME,
+ * so each needs its own cache; the launcher passes the profile directory as an
+ * argument. A single-profile install falls back to `default`.
+ */
+export function profileKey(argv = process.argv) {
+  for (const argument of argv) {
+    if (typeof argument !== 'string') continue;
+    const match = /[\\/]profiles[\\/]([^\\/]+)[\\/]?$/.exec(argument);
+    if (match) return match[1].replace(/[^A-Za-z0-9._-]/g, '_');
+  }
+  return 'default';
+}
+
+/**
+ * `~/.dsh/taskbar-badge/profiles/<profile>/unread.json`.
+ *
+ * The previous single-file location is migrated on first use: two profiles
+ * writing the same file would otherwise overwrite each other's unread set.
+ */
+export function defaultUnreadFile(home = dshHome(), profile = profileKey()) {
+  const base = join(home, 'taskbar-badge');
+  const target = join(base, 'profiles', profile, 'unread.json');
+  const legacy = join(base, 'unread.json');
+  try {
+    if (existsSync(legacy) && !existsSync(target)) {
+      mkdirSync(dirname(target), { recursive: true });
+      try { renameSync(legacy, target); } catch { copyFileSync(legacy, target); }
+    }
+  } catch {
+    // Migration is best effort; the badge still works with an empty cache.
+  }
+  return target;
+}
+
+/**
+ * Whether the session still has a log on disk. `api-session/removed` only means
+ * the Session left the live registry (an unload), so this distinguishes a real
+ * delete from a conversation that merely stopped being loaded.
+ */
+export function sessionExists(sessionId, home = dshHome()) {
+  if (typeof sessionId !== 'string' || sessionId === '') return false;
+  const root = join(home, 'sessions');
+  let workspaces;
+  try {
+    workspaces = readdirSync(root, { withFileTypes: true });
+  } catch {
+    // No session store visible: assume it still exists rather than clearing a
+    // mark the user has not seen.
+    return true;
+  }
+  for (const workspace of workspaces) {
+    if (!workspace.isDirectory()) continue;
+    try {
+      if (statSync(join(root, workspace.name, sessionId)).isDirectory()) return true;
+    } catch {
+      // Not in this workspace.
+    }
+  }
+  return false;
 }
 
 /**

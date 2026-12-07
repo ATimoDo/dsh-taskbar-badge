@@ -84,6 +84,13 @@ export class CompletionState {
   presence(payload, now = Date.now()) {
     this.prune(now);
     const previous = this.clients.get(payload.clientId);
+    // A view that is unloading releases the overlay immediately instead of
+    // leaving the badge locked to a dead renderer until the TTL expires.
+    if (payload.retired === true) {
+      this.clients.delete(payload.clientId);
+      if (this.badgeOwner === payload.clientId) this.badgeOwner = null;
+      return false;
+    }
     if (previous && payload.revision <= previous.revision) return false;
     this.clients.set(payload.clientId, { ...payload, seenAt: now });
     if (payload.activated) {
@@ -188,6 +195,7 @@ export function validPresence(value) {
     && typeof value.focused === 'boolean' && typeof value.desktop === 'boolean'
     && typeof value.activated === 'boolean'
     && (value.shellBadge === undefined || typeof value.shellBadge === 'boolean')
+    && (value.retired === undefined || typeof value.retired === 'boolean')
     && Array.isArray(value.sessionIds) && value.sessionIds.length <= 32
     && value.sessionIds.every(id => typeof id === 'string' && id.length > 0 && id.length <= 256);
 }

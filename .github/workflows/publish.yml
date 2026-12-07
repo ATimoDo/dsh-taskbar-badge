@@ -33,6 +33,11 @@ jobs:
       - name: Check manifest and packaged files
         run: node test/verify.mjs
 
+      # The behaviour tests run on every release: 50 cases covering completion
+      # detection, unread state, the asar patch/recovery and style limits.
+      - name: Test
+        run: npm test
+
       # Do not set registry-url / NODE_AUTH_TOKEN here: setup-node would write
       # an empty token into .npmrc, and npm would try token auth instead of the
       # OIDC trusted-publisher exchange (usually surfacing as a bare 404 PUT).

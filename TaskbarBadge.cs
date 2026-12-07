@@ -108,6 +108,10 @@ namespace DshTaskbarBadge {
         Bitmap ownerIcon;
         BadgeForm form;
         int count;
+        // What the user should see. `count` is what the window currently paints,
+        // so hiding the window for an auto-hidden taskbar must not forget the
+        // number: the badge has to come back when the bar returns.
+        int desiredCount;
         int badgeSize;
         int badgeX;
         int badgeY;
@@ -312,6 +316,7 @@ namespace DshTaskbarBadge {
                 EnablePerMonitorDpi();
                 var sinceCheck = 0;
                 var sinceLocate = 0;
+                var sinceReveal = 0;
                 var seenTimeouts = 0;
                 while (keepKeeper) {
                     try {
@@ -342,7 +347,14 @@ namespace DshTaskbarBadge {
                                 RepaintBadge();
                             }, false);
                         } else {
+                            // The window is hidden because the taskbar went away
+                            // (auto-hide). Keep watching for it to return so the
+                            // badge reappears on its own.
                             sinceLocate = 0;
+                            if (++sinceReveal >= 16) {
+                                sinceReveal = 0;
+                                TryReveal();
+                            }
                         }
                         // The worker blocks on stdin, so nothing else can notice a
                         // dead parent: without this check an orphan lingers forever.
@@ -372,8 +384,9 @@ namespace DshTaskbarBadge {
                 int x, y, score, size;
                 if (!FindIcon(out x, out y, out score, out size)) {
                     // The taskbar is gone (auto-hide) or the window was hidden:
-                    // a topmost badge must not linger at a stale coordinate.
-                    if (!taskbarVisible) HideBadge();
+                    // a topmost badge must not linger at a stale coordinate, but
+                    // the wanted count stays so it can be shown again.
+                    if (!taskbarVisible) HideBadge(true);
                     return;
                 }
                 locateCount++;
@@ -910,7 +923,7 @@ namespace DshTaskbarBadge {
             }
         }
 
-        void HideBadge() {
+        void HideBadge(bool keepDesired = false) {
             Interlocked.Increment(ref showEpoch);
             if (form != null && form.IsHandleCreated) {
                 // A wedged UI thread must not block the stdin loop here either;
@@ -919,6 +932,23 @@ namespace DshTaskbarBadge {
             }
             shown = false;
             count = 0;
+            // A count of zero means "no badge"; hiding for another reason keeps
+            // the wanted number so the keeper can bring the badge back.
+            if (!keepDesired) desiredCount = 0;
+        }
+
+        // Re-shows a badge that was hidden because the taskbar was gone.
+        void TryReveal() {
+            lock (gate) {
+                if (shown || desiredCount <= 0 || form == null || count > 0) return;
+                int x, y, score, size;
+                if (!FindIcon(out x, out y, out score, out size)) return;
+                int left, top, badge;
+                ComputePlacement(x, y, size, out left, out top, out badge);
+                anchorScore = score;
+                iconFound = true;
+                ShowBadge(desiredCount, left, top, badge);
+            }
         }
 
         public Snapshot Update(int requestedCount, int? badgeStyleSize = null, string position = null,
@@ -953,6 +983,9 @@ namespace DshTaskbarBadge {
             }
             if (requestedCount > MaxCount) requestedCount = MaxCount;
             if (requestedCount > 0) {
+                // Remember what should be on screen even if the taskbar is
+                // temporarily hidden; the keeper re-shows it when the bar returns.
+                desiredCount = requestedCount;
                 int x, y, score, size;
                 iconFound = FindIcon(out x, out y, out score, out size);
                 anchorScore = score;

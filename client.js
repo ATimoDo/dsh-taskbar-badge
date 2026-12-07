@@ -92,7 +92,12 @@ window.__ModuleLoader__.load({
             const next = sessionStore.getSnapshot().key;
             if (next === selected) return;
             selected = next;
-            schedule();
+            // Keyboard navigation (and any other list selection) shows the
+            // conversation on screen just like a click does, so it acknowledges
+            // the unread mark instead of leaving the badge behind.
+            const focused = document.visibilityState === 'visible' && document.hasFocus();
+            if (focused) activate();
+            else schedule();
           });
           const unsubscribeConnection = ctx.connection.generation.subscribe(schedule);
           // A taskbar hover preview can briefly focus the window. Treat only
@@ -191,13 +196,19 @@ window.__ModuleLoader__.load({
           let shownCount = -1;
           let shownStyle = '';
           let lastPaintAt = 0;
+          // Overlapping polls can answer out of order: an older reply carrying
+          // the pre-clear count must not repaint the badge after a newer reply
+          // already removed it.
+          let shellSeq = 0;
           const syncShellBadge = async () => {
             if (!shellBadge || disposed) return;
+            const seq = ++shellSeq;
             try {
               const focused = document.visibilityState === 'visible' && document.hasFocus();
               const sessionIds = focused && typeof selected === 'string' ? [selected] : [];
               const result = await ctx.connection.rpc.call('/api', 'taskbar-badge/presence',
                 { protocol: 2, clientVersion: 3, clientId, revision: ++revision, desktop, shellBadge: Boolean(shellBadge), focused, activated: false, sessionIds }, controller.signal);
+              if (seq !== shellSeq || disposed) return;
               const count = Number(result?.count ?? result?.value?.count ?? 0);
               const paint = result?.paint ?? result?.value?.paint;
               if (paint === false) {
@@ -225,6 +236,7 @@ window.__ModuleLoader__.load({
               await shellBadge.set(image, count > 0
                 ? (zh ? `${count} 个未读会话` : `${count} unread conversation${count === 1 ? '' : 's'}`)
                 : '');
+              if (seq !== shellSeq || disposed) return;
               overlayPainted = count > 0 && image !== null;
             } catch {
               // Keep the last painted badge; the next tick retries.
@@ -264,6 +276,9 @@ window.__ModuleLoader__.load({
               stale: 'DSH 已更新，当前补丁来自旧版本，建议移除后重新启用。',
               uninstall: '卸载插件后，下次启动 DSH 会自动还原 app.asar（可在下方关闭）。',
               autoRestore: '卸载插件后自动还原',
+              needConfirm: '请先勾选上面的确认项，按钮才会生效。',
+              armHint: '勾选确认后，上面的按钮才会激活。',
+              backupStale: '备份属于另一个 DSH 版本，已停用恢复操作；请重新安装 DSH 后重新启用原生角标。',
               autoRestoreHint: '关闭后，卸载插件会保留补丁，需要手动恢复。',
               restore: '手动恢复 app.asar',
               restoreHint: '当自动回滚因文件变化被拒绝、或状态记录丢失时，用手动恢复强制写回备份头。',
@@ -288,6 +303,9 @@ window.__ModuleLoader__.load({
               stale: 'DSH was updated and this patch is from the previous version. Remove it and enable it again.',
               uninstall: 'After the plugin is uninstalled, DSH restores app.asar on its next start (can be turned off below).',
               autoRestore: 'Restore automatically after uninstall',
+              needConfirm: 'Tick the confirmation above first; the buttons stay inactive until you do.',
+              armHint: 'The buttons above activate once you tick the confirmation.',
+              backupStale: 'The backup belongs to a different DSH build, so restoring it is disabled. Reinstall DSH and enable the native badge again.',
               autoRestoreHint: 'When off, uninstalling leaves the patch in place and needs a manual restore.',
               restore: 'Restore app.asar now',
               restoreHint: 'Use this when the automatic rollback refused because the file changed, or the state record was lost.',
@@ -333,17 +351,35 @@ window.__ModuleLoader__.load({
                 setBusy(false);
               }
             };
-            const buttonStyle = primary => ({
+            // A destructive button is only armed by the checkbox: dimmed and
+            // still clickable while unchecked (clicking explains the link), and
+            // highlighted the moment the box is ticked.
+            const buttonStyle = (primary, armed = true) => ({
               height: 28, padding: '0 12px', borderRadius: 6, fontSize: 12,
               cursor: busy ? 'default' : 'pointer',
-              color: primary ? '#fff' : 'var(--dsw-alias-label-primary)',
-              background: primary ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-bg-base)',
-              border: primary ? '1px solid var(--dsw-alias-brand-primary)' : '1px solid var(--dsw-alias-border-l1)',
-              opacity: busy ? 0.55 : 1,
+              color: primary && armed ? '#fff' : 'var(--dsw-alias-label-primary)',
+              background: primary && armed ? 'var(--dsw-alias-brand-primary)' : 'var(--dsw-alias-bg-base)',
+              border: primary && armed
+                ? '1px solid var(--dsw-alias-brand-primary)'
+                : '1px solid var(--dsw-alias-border-l1)',
+              opacity: busy ? 0.55 : armed ? 1 : 0.6,
+              transition: 'background 120ms ease, border-color 120ms ease, opacity 120ms ease',
             });
             const available = status?.available === true;
             const patched = status?.patched === true;
             const removable = patched && status?.backup !== null && status?.backup !== undefined;
+            // Same audience as the checkbox: only the buttons it guards.
+            const needsConfirm = !confirmed && Boolean(
+              (available && !apiActive && !patched) || removable || status?.recoverable === true);
+            const guarded = action => () => {
+              if (busy) return;
+              if (!confirmed) {
+                setMessage(L.needConfirm);
+                return;
+              }
+              setMessage('');
+              void run(action);
+            };
             return React.createElement('section', {
               style: {
                 display: 'flex', flexDirection: 'column', gap: 8, marginTop: 4,
@@ -360,31 +396,59 @@ window.__ModuleLoader__.load({
                 key: 'error', role: 'status', style: { color: 'var(--dsw-alias-state-error-primary)' },
               }, String(status.error)) : null,
               (available && !apiActive && !patched) || removable || status?.recoverable === true ? React.createElement('label', {
-                key: 'confirm', style: { display: 'flex', alignItems: 'flex-start', gap: 8, color: 'var(--dsw-alias-label-secondary)', lineHeight: 1.5 },
+                key: 'confirm',
+                style: {
+                  display: 'flex', alignItems: 'flex-start', gap: 8, lineHeight: 1.5,
+                  color: confirmed ? 'var(--dsw-alias-label-primary)' : 'var(--dsw-alias-label-secondary)',
+                  cursor: busy ? 'default' : 'pointer',
+                },
               }, [
                 React.createElement('input', {
                   key: 'checkbox', type: 'checkbox', checked: confirmed, disabled: busy,
-                  onChange: event => setConfirmed(event.target.checked),
+                  onChange: event => {
+                    setConfirmed(event.target.checked);
+                    if (event.target.checked) setMessage('');
+                  },
                 }),
-                React.createElement('span', { key: 'text' }, L.confirm),
+                React.createElement('span', {
+                  key: 'text',
+                  style: confirmed ? { fontWeight: 500 } : undefined,
+                }, L.confirm),
               ]) : null,
               React.createElement('div', { key: 'buttons', style: { display: 'flex', flexWrap: 'wrap', gap: 8 } }, [
                 available && !apiActive && !patched ? React.createElement('button', {
-                  key: 'apply', type: 'button', disabled: busy || !confirmed || status?.writable === false,
-                  onClick: () => void run('apply'), style: buttonStyle(true),
+                  key: 'apply', type: 'button', disabled: busy || status?.writable === false,
+                  onClick: guarded('apply'),
+                  style: buttonStyle(true, confirmed && !busy && status?.writable !== false),
+                  title: confirmed ? undefined : L.needConfirm,
                 }, L.apply) : null,
                 removable ? React.createElement('button', {
-                  key: 'rollback', type: 'button', disabled: busy || !confirmed || status?.writable === false,
-                  onClick: () => void run('rollback'), style: buttonStyle(false),
+                  key: 'rollback', type: 'button', disabled: busy || status?.writable === false,
+                  onClick: guarded('rollback'),
+                  style: buttonStyle(false, confirmed && !busy && status?.writable !== false),
+                  title: confirmed ? undefined : L.needConfirm,
                 }, L.rollback) : null,
                 status?.recoverable === true ? React.createElement('button', {
-                  key: 'restore', type: 'button', disabled: busy || !confirmed || status?.writable === false,
-                  onClick: () => void run('restore'), style: buttonStyle(false),
+                  key: 'restore', type: 'button', disabled: busy || status?.writable === false,
+                  onClick: guarded('restore'),
+                  style: buttonStyle(false, confirmed && !busy && status?.writable !== false),
+                  title: confirmed ? undefined : L.needConfirm,
                 }, L.restore) : null,
                 React.createElement('button', {
                   key: 'refresh', type: 'button', disabled: busy, onClick: () => void load(), style: buttonStyle(false),
                 }, L.refresh),
               ]),
+              needsConfirm ? React.createElement('span', {
+                key: 'arm-hint', role: 'status',
+                style: { color: 'var(--dsw-alias-label-secondary)', lineHeight: 1.5, fontSize: 11 },
+              }, L.armHint) : null,
+              !needsConfirm && status?.recoverable === true ? React.createElement('span', {
+                key: 'restore-hint', style: { color: 'var(--dsw-alias-label-secondary)', lineHeight: 1.5, fontSize: 11 },
+              }, L.restoreHint) : null,
+              status?.backupStale === true ? React.createElement('span', {
+                key: 'backup-stale', role: 'status',
+                style: { color: 'var(--dsw-alias-state-warn-primary)', lineHeight: 1.5, fontSize: 11 },
+              }, L.backupStale) : null,
               React.createElement('label', {
                 key: 'auto', style: { display: 'flex', alignItems: 'flex-start', gap: 8, color: 'var(--dsw-alias-label-primary)', lineHeight: 1.5 },
               }, [
@@ -399,9 +463,6 @@ window.__ModuleLoader__.load({
                   }, L.autoRestoreHint),
                 ]),
               ]),
-              status?.recoverable === true ? React.createElement('span', {
-                key: 'restore-hint', style: { color: 'var(--dsw-alias-label-secondary)', lineHeight: 1.5, fontSize: 11 },
-              }, L.restoreHint) : null,
               available && status?.writable === false ? React.createElement('span', {
                 key: 'readonly', style: { color: 'var(--dsw-alias-state-warn-primary)', lineHeight: 1.5 },
               }, L.readOnly) : null,
@@ -728,9 +789,10 @@ window.__ModuleLoader__.load({
               overlayPainted = false;
               void shellBadge.set(null, '').catch(() => {});
             }
-            // Mark this view inactive; revision rejects earlier in-flight messages.
+            // Retire this view: the Host drops it and frees the overlay now
+            // instead of keeping a dead renderer as the badge owner for 150 s.
             void ctx.connection.rpc.call('/api', 'taskbar-badge/presence',
-              { protocol: 2, clientVersion: 3, clientId, revision: ++revision, desktop, shellBadge: Boolean(shellBadge), focused: false, activated: false, sessionIds: [] }).catch(() => {});
+              { protocol: 2, clientVersion: 3, clientId, revision: ++revision, desktop, shellBadge: Boolean(shellBadge), focused: false, activated: false, sessionIds: [], retired: true }).catch(() => {});
             controller.abort();
           };
         });

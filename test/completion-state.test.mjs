@@ -197,3 +197,16 @@ test('foreground acknowledgement clears only the conversations the visible view 
   assert.equal(state.unread.has('three'), true);
   assert.equal(state.acknowledgeWatched(200), false);
 });
+
+test('a retiring view releases the overlay immediately', () => {
+  const state = new CompletionState();
+  state.presence(presence('desktop', [], { shellBadge: true }), 0);
+  state.presence(presence('desktop', [], { revision: 2, shellBadge: true, activated: true }), 1);
+  assert.equal(state.ownsBadge('desktop', 1), true);
+  state.presence(presence('desktop', [], { revision: 3, shellBadge: false, retired: true, focused: false }), 2);
+  // No waiting for the TTL: a reload or unload must not hold the badge.
+  assert.equal(state.clients.has('desktop'), false);
+  assert.equal(state.ownsBadge('other', 2), false);
+  state.presence(presence('next', [], { shellBadge: true }), 3);
+  assert.equal(state.ownsBadge('next', 3), true);
+});

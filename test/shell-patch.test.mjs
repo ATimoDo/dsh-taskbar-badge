@@ -143,14 +143,43 @@ test('manual restore works after the state record is lost', () => {
   }
 });
 
-test('refuses automatic rollback after an external change but allows manual restore', () => {
+test('a different build refuses both rollback and manual restore', () => {
+  const { root, asar, home } = workspace();
+  process.env.DSH_HOME = home;
+  try {
+    applyNativeOverlay(asar);
+    // A DSH update replaces the archive: the old directory header must never be
+    // written over it, even through the "force" path.
+    writeFileSync(asar, Buffer.concat([readFileSync(asar), Buffer.from('trailing')]));
+    assert.throws(() => removeNativeOverlay(asar), /app-asar-changed/);
+    assert.throws(() => forceRestoreNativeOverlay(asar), /app-asar-updated/);
+    const status = nativeOverlayStatus(asar);
+    assert.equal(status.recoverable, false);
+    assert.equal(status.backupStale, true);
+  } finally {
+    delete process.env.DSH_HOME;
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('a corrupted header at the patched size can still be restored', () => {
   const { root, asar, home } = workspace();
   const original = readFileSync(asar);
   process.env.DSH_HOME = home;
   try {
     applyNativeOverlay(asar);
-    writeFileSync(asar, Buffer.concat([readFileSync(asar), Buffer.from('trailing')]));
-    assert.throws(() => removeNativeOverlay(asar), /app-asar-changed/);
+    // Same size, broken directory: exactly what an interrupted header write
+    // leaves behind. Automatic rollback refuses (hash mismatch), the manual
+    // restore must still recover it.
+    const broken = readFileSync(asar);
+    broken.write('garbage-header', 0, 'utf8');
+    writeFileSync(asar, broken);
+    // The archive no longer parses, so the automatic path cannot even tell it is
+    // patched; the recovery record still advertises a manual restore.
+    assert.equal(removeNativeOverlay(asar).changed, false);
+    const status = nativeOverlayStatus(asar);
+    assert.equal(status.available, false);
+    assert.equal(status.recoverable, true);
     const restored = forceRestoreNativeOverlay(asar);
     assert.equal(restored.patched, false);
     assert.deepEqual(readFileSync(asar), original);

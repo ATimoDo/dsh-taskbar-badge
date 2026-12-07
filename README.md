@@ -18,7 +18,8 @@ A DeepSeekRuntime (DSH) bundle that puts an unread counter on the Windows taskba
 - Completions that happen while the window is minimized or in the background still count.
 - Counts above 99 render as `99+`; zero removes the badge completely.
 - When every todo item of a session is complete, the todo dock above the composer is hidden; the original UI restores it on the next turn.
-- Unread conversations are saved to `~/.dsh/taskbar-badge/unread.json` and restored after a restart.
+- Unread conversations are saved per profile to `~/.dsh/taskbar-badge/profiles/<profile>/unread.json` (a single-profile install from before 1.2.1 is migrated on first use) and restored after a restart. Two profiles no longer overwrite each other's set.
+- A conversation whose live session is unloaded keeps its mark; the mark is dropped only when the session log itself is gone, or when you open, click or mark the conversation read.
 - Rearranging the taskbar carries the badge with the DSH icon; while visible it re-locates the icon a few times a second (a local search around the previous hit, with a full-strip scan as fallback) and every frame while a button is being dragged, so a reorder is followed immediately. When the optional desktop-shell patch is installed, the counter is drawn by Windows on the taskbar button itself, so it moves with the icon as one piece with no re-location at all.
 
 ## Requirements
@@ -40,7 +41,7 @@ CLI (headless or custom profiles):
 dsh plugin --profile <name> add github:ATimoDo/dsh-taskbar-badge
 ```
 
-The bare name `dsh-taskbar-badge` installs the same bundle from npm (`v1.2.0`).
+The bare name `dsh-taskbar-badge` installs the same bundle from npm (`v1.2.1`).
 
 Disable or uninstall it in Plugin Manager to remove the badge; disabling clears it and stops the helper process.
 
@@ -74,11 +75,11 @@ The host half tracks unread conversations and talks to a native helper over stdi
 
 - Preferred path, when the optional desktop-shell patch is installed: the client draws the count as a 16×16 transparent PNG and calls `window.dshDesktop.badge.set(image, description)`, which reaches `BrowserWindow.setOverlayIcon` in the Electron main process. Windows then paints the badge onto the taskbar button itself, so it is part of the icon and cannot lag behind a drag.
 - Fallback path, for an unpatched desktop: the badge is a layered, click-through, topmost window at the system small-icon size (20 px at 125% DPI), placed at the lower-right of the DSH taskbar icon. It does not create a helper taskbar button and does not modify the DSH window icon.
-- The icon is located by matching the DSH executable icon as a template against a screenshot of the primary taskbar (`Shell_TrayWnd`). Top, bottom and vertical taskbars are recognised; multiple scales are tried because Windows uses 16/20/24 px buttons. Only the primary monitor is supported, and an auto-hidden taskbar hides the badge. A transient match miss keeps the last matched position while the DSH window is still visible; the badge is hidden when the window or taskbar disappears.
+- The icon is located by matching the DSH executable icon as a template against a screenshot of the primary taskbar (`Shell_TrayWnd`). Top, bottom and vertical taskbars are recognised; multiple scales are tried because Windows uses 16/20/24 px buttons. Only the primary monitor is supported. An auto-hidden taskbar hides the badge, and it reappears as soon as the bar comes back. A transient match miss keeps the last matched position while the DSH window is still visible; the badge is hidden when the window or taskbar disappears.
 - The window runs its own message loop on a dedicated STA thread and re-poses its layered surface, so taskbar preview animations cannot blank it.
 - The client half sends a presence message when the view changes, on a 15 s heartbeat, and on pointer input inside the page.
 
-No network access and no telemetry. By default the only file written is the unread cache at `~/.dsh/taskbar-badge/unread.json`; the helper only reads a screenshot of the taskbar rectangle and paints its own window. The optional native-badge enabler also writes the DSH `app.asar` and its backup under `~/.dsh/taskbar-badge/shell-patch/` after an explicit confirmation.
+No network access and no telemetry. By default the only file written is the per-profile unread cache; the helper only reads a screenshot of the taskbar rectangle and paints its own window. The optional native-badge enabler also writes the DSH `app.asar` and its backup under `~/.dsh/taskbar-badge/shell-patch/` after an explicit confirmation. A backup is tied to one DSH build: after an upgrade the size and version no longer match, so the restore controls disable themselves instead of writing an old directory over the new archive.
 
 ## Diagnostics
 

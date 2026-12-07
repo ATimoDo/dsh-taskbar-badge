@@ -372,8 +372,10 @@ export function setAutoRestore(enabled) {
 
 /**
  * Restores from the recovery record even when the automatic rollback refuses
- * (app.asar changed, state.json lost, DSH updated). The header backup is still
- * hash-checked; only the "does the current file look patched" test is skipped.
+ * because the current header does not match what the patch wrote (a crash
+ * mid-write, a half-copied file). It still refuses when the file is no longer
+ * the build the backup came from: a DSH update changes the size and/or version,
+ * and writing an old directory over it would corrupt the installation.
  */
 export function forceRestoreNativeOverlay(file = appAsarPath()) {
   const recovery = readJson(backupFile());
@@ -381,13 +383,52 @@ export function forceRestoreNativeOverlay(file = appAsarPath()) {
   const header = readHeaderBackup(recovery);
   if (!header) throw new Error('no-patch-backup');
   const current = headerRegion(file, recovery.dataBase);
-  if (current.size < recovery.originalSize) throw new Error('app-asar-truncated');
+  // The appended data is what the patch added; the size must still be exactly
+  // that. Anything else means the file was replaced (DSH update) or truncated.
+  if (current.size !== recovery.patchedSize) throw new Error('app-asar-updated');
+  // The header may be corrupt, but if it still parses the version must match.
+  let version = '';
+  try { version = appVersion(readAsarHeader(file)); } catch { version = ''; }
+  if (recovery.appVersion && version && version !== recovery.appVersion) {
+    throw new Error('app-asar-updated');
+  }
+  // A header that parses and still carries the patch is the normal case; a
+  // corrupt one cannot be trusted, but the exact size above already proves the
+  // file is the one this backup belongs to.
   restoreHeader(file, header, recovery.originalSize);
   fs.rmSync(headerFile(), { force: true });
   fs.rmSync(stateFile(), { force: true });
   fs.rmSync(backupFile(), { force: true });
   fs.rmSync(journalFile(), { force: true });
   return { ...inspect(file), changed: true, forced: true };
+}
+
+/**
+ * Whether the backup can be used for this exact archive. A backup belongs to one
+ * DSH build: after an update the size and/or version differ, and writing the old
+ * directory over the new file would corrupt the installation. This must work
+ * even when the header no longer parses, because that is exactly when the manual
+ * restore is needed.
+ */
+function describeBackup(file, record, version) {
+  const result = { recoverable: false, backupStale: false, backupStaleReason: '' };
+  if (!record || record.appAsar !== file || record.originalSize === undefined
+    || typeof record.patchedSize !== 'number' || !fs.existsSync(headerFile())) {
+    return result;
+  }
+  let sizeOk = false;
+  try {
+    sizeOk = headerRegion(file, record.dataBase).size === record.patchedSize;
+  } catch {
+    sizeOk = false;
+  }
+  const versionMismatch = Boolean(record.appVersion && version && record.appVersion !== version);
+  result.recoverable = sizeOk && !versionMismatch;
+  if (!result.recoverable) {
+    result.backupStale = true;
+    result.backupStaleReason = versionMismatch ? 'dsh-updated' : 'app-asar-changed';
+  }
+  return result;
 }
 
 function inspect(file = appAsarPath()) {
@@ -397,12 +438,20 @@ function inspect(file = appAsarPath()) {
   }
   const recovery = recoverIfInterrupted(file);
   if (recovery) result.recovery = recovery;
+  // Restore availability is derived from the recovery record alone, so it works
+  // even when the archive header is corrupt and cannot be parsed.
+  const record = readJson(backupFile());
+  result.autoRestore = readPrefs().autoRestore !== false;
   let asar;
   try {
     asar = readAsarHeader(file);
   } catch (error) {
-    return { ...result, reason: 'app-asar-unreadable', error: String(error?.message ?? error) };
+    const described = describeBackup(file, record, '');
+    return { ...result, ...described, reason: 'app-asar-unreadable', error: String(error?.message ?? error) };
   }
+  const version = appVersion(asar);
+  result.appVersion = version;
+  Object.assign(result, describeBackup(file, record, version));
   const main = asar.read(MAIN);
   const preload = asar.read(PRELOAD);
   result.available = main !== null && preload !== null;
@@ -418,14 +467,8 @@ function inspect(file = appAsarPath()) {
   const state = readJson(stateFile());
   if (state && (state.appAsar !== file || state.originalSize === undefined)) result.backup = null;
   else result.backup = state;
-  const record = readJson(backupFile());
-  result.recoverable = Boolean(record && record.appAsar === file && record.originalSize !== undefined
-    && fs.existsSync(headerFile()));
-  result.autoRestore = readPrefs().autoRestore !== false;
   // A DSH update replaces app.asar: the recorded version no longer matches, so
   // the patch left behind is from the previous build and must be re-applied.
-  const version = appVersion(asar);
-  result.appVersion = version;
   if (state?.appVersion && version && state.appVersion !== version) {
     result.stale = true;
     result.staleReason = 'dsh-updated';
@@ -504,8 +547,10 @@ export function applyNativeOverlay(file = appAsarPath()) {
     appAsar: file,
     appVersion: state.appVersion,
     originalSize: state.originalSize,
+    patchedSize: state.patchedSize,
     dataBase: state.dataBase,
     originalHeaderHash: state.originalHeaderHash,
+    patchedHeaderHash: state.patchedHeaderHash,
     createdAt: state.appliedAt,
   }, null, 2)));
   // 2. Journal the intent, so the next load can finish or undo a crash.

@@ -2,7 +2,7 @@ import z from '@deepseek-ai/schemastery';
 import { CompletionState, validPresence } from './completion-state.js';
 import { observeCompletedTurns } from './completed-turns.js';
 import { NativeBadge } from './native-badge.js';
-import { defaultUnreadFile, loadUnread, saveUnread } from './unread-store.js';
+import { defaultUnreadFile, loadUnread, saveUnread, sessionExists } from './unread-store.js';
 import { applyNativeOverlay, forceRestoreNativeOverlay, nativeOverlayStatus, removeNativeOverlay, setAutoRestore } from './shell-patch.js';
 
 export const name = 'taskbar-badge';
@@ -212,8 +212,18 @@ export function apply(ctx, config = {}) {
     const disposers = [
       ctx.on('session/event', observeAll),
       ctx.on('api-session/removed', id => {
-        if (state.forget(id)) scheduleSave();
-        void synchronize();
+        // Leaving the live registry is usually just an unload, so only drop the
+        // mark once the session log is really gone. Checking immediately can
+        // race the write that archives or reloads it, hence the short delay.
+        const timer = setTimeout(() => {
+          if (stopped) return;
+          if (sessionExists(id)) return;
+          if (state.forget(id)) {
+            scheduleSave();
+            void synchronize();
+          }
+        }, 5_000);
+        if (typeof timer.unref === 'function') timer.unref();
       }),
       // Exact /api routes inherit Connection's Host/Origin fence and owner authentication.
       // Unlike rpc.handle(), this supported registry needs no second webServer context.
