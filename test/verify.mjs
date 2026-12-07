@@ -46,7 +46,7 @@ const client = await readFile(new URL('client.js', root), 'utf8');
 assert.ok(client.includes(`id: '${manifest.name}'`), 'the client module id must equal the package name');
 
 const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' };
-for (const file of ['index.js', 'host.js', 'main.js', 'runtime.js', 'client.js', 'completion-state.js', 'native-badge.js']) {
+for (const file of ['index.js', 'host.js', 'main.js', 'runtime.js', 'client.js', 'completion-state.js', 'native-badge.js', 'shell-patch.js']) {
   const result = spawnSync(process.execPath, ['--check', new URL(file, root).pathname.replace(/^\/(\w:)/, '$1')], { env, encoding: 'utf8' });
   assert.equal(result.status, 0, result.stderr || file + ' syntax check failed');
 }

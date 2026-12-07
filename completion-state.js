@@ -1,4 +1,10 @@
 const CLIENT_TTL_MS = 30_000;
+// A desktop view keeps painting the native overlay while the page is hidden, but
+// Chromium throttles its 15 s heartbeat to about one per minute in the background.
+// Letting the shell-badge check expire on the normal TTL made the Host fall back
+// to the layered window on top of an overlay that was still painted, so it gets
+// its own, more forgiving window.
+const SHELL_BADGE_TTL_MS = 150_000;
 
 /**
  * Host-owned unread state.
@@ -82,7 +88,10 @@ export class CompletionState {
     this.clients.set(payload.clientId, { ...payload, seenAt: now });
     if (payload.activated) {
       this.activationCount += 1;
-      this.badgeOwner = payload.clientId;
+      // Only a view that can actually paint the native overlay may own it.
+      // A browser tab or another non-desktop view must not blank the desktop
+      // badge merely because it received a click.
+      if (payload.shellBadge === true) this.badgeOwner = payload.clientId;
       this.lastActivation = { at: now, focused: payload.focused, desktop: payload.desktop,
         sessionIds: [...payload.sessionIds] };
     }
@@ -117,7 +126,10 @@ export class CompletionState {
   /** Drop views that stopped heartbeating; keeps `activeViews` honest. */
   prune(now = Date.now()) {
     for (const [clientId, client] of this.clients) {
-      if (now - client.seenAt > CLIENT_TTL_MS) this.clients.delete(clientId);
+      // A desktop view that can paint the overlay is kept through the longer
+      // background-throttling window; everything else expires on the normal TTL.
+      const ttl = client.shellBadge === true ? SHELL_BADGE_TTL_MS : CLIENT_TTL_MS;
+      if (now - client.seenAt > ttl) this.clients.delete(clientId);
     }
     if (this.badgeOwner !== null && !this.clients.has(this.badgeOwner)) this.badgeOwner = null;
   }
@@ -127,10 +139,9 @@ export class CompletionState {
   }
 
   /** True when a live view can paint the badge natively on its own taskbar button. */
-  get shellBadgeActive() {
-    const now = Date.now();
+  shellBadgeActive(now = Date.now()) {
     for (const client of this.clients.values()) {
-      if (client.shellBadge === true && now - client.seenAt <= CLIENT_TTL_MS) return true;
+      if (client.shellBadge === true && now - client.seenAt <= SHELL_BADGE_TTL_MS) return true;
     }
     return false;
   }
@@ -142,10 +153,10 @@ export class CompletionState {
    */
   ownsBadge(clientId, now = Date.now()) {
     const client = this.clients.get(clientId);
-    if (!client || now - client.seenAt > CLIENT_TTL_MS) return false;
+    if (!client || client.shellBadge !== true || now - client.seenAt > SHELL_BADGE_TTL_MS) return false;
     if (this.badgeOwner !== null) {
       const owner = this.clients.get(this.badgeOwner);
-      if (!owner || now - owner.seenAt > CLIENT_TTL_MS) this.badgeOwner = null;
+      if (!owner || now - owner.seenAt > SHELL_BADGE_TTL_MS) this.badgeOwner = null;
     }
     return this.badgeOwner === null || this.badgeOwner === clientId;
   }

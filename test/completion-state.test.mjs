@@ -52,6 +52,34 @@ test('mark all read clears every conversation', () => {
   assert.equal(state.count, 0);
 });
 
+test('a shell-badge view survives the background heartbeat throttle', () => {
+  const state = new CompletionState();
+  state.presence(presence('desktop', [], { shellBadge: true }), 0);
+  // Chromium throttles a hidden page's 15 s heartbeat to about one a minute,
+  // which used to make the Host fall back to the layered badge on top of an
+  // overlay the desktop had already painted.
+  assert.equal(state.shellBadgeActive(0), true);
+  state.presence(presence('browser', [], { desktop: false, shellBadge: false }), 0);
+  assert.equal(state.presence(presence('desktop', [], { revision: 2, shellBadge: true }), 70_000), false);
+  assert.equal(state.clients.has('desktop'), true);
+  assert.equal(state.shellBadgeActive(70_000), true);
+  assert.equal(state.ownsBadge('desktop', 70_000), true);
+  // It is still pruned once the longer window passes.
+  state.prune(300_000);
+  assert.equal(state.clients.has('desktop'), false);
+  assert.equal(state.shellBadgeActive(300_000), false);
+});
+
+test('a browser tab cannot become the badge owner', () => {
+  const state = new CompletionState();
+  state.presence(presence('browser', [], { desktop: false, shellBadge: false, activated: true }), 0);
+  assert.equal(state.ownsBadge('browser'), false);
+  state.presence(presence('desktop', [], { shellBadge: true }), 0);
+  state.presence(presence('desktop', [], { revision: 2, shellBadge: true, activated: true }), 1);
+  assert.equal(state.ownsBadge('desktop', 1), true);
+  assert.equal(state.ownsBadge('browser', 1), false);
+});
+
 test('unfocused or expired activation cannot clear unread', () => {
   const state = new CompletionState();
   state.complete('one', 1);

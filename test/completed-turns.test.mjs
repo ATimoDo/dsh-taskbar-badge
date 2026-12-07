@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { test } from 'node:test';
+import test from 'node:test';
+
 import { observeCompletedTurns } from '../completed-turns.js';
 
 const root = id => ({ id, header: { origin: undefined } });
-const sub = id => ({ id, header: { origin: 'subagent' } });
+const child = (id, header) => ({ id, header: { origin: undefined, ...header } });
 const text = value => ({ type: 'text', text: value });
 const message = (turn, content, extra = {}) => ({
   type: 'assistant/message', time: 1,
@@ -67,6 +68,7 @@ test('interrupted or non-completed turns do not count', () => {
 test('a mismatched turn number or a missing reply does not count', () => {
   assert.equal(play(root('a'), [message(1, [text('done')]), end(2)]).length, 0);
   assert.equal(play(root('a'), [end(1)]).length, 0);
+  assert.equal(play(root('a'), [message(1, [text('done')]), end('1')]).length, 0);
 });
 
 test('a duplicated turn end counts once', () => {
@@ -94,5 +96,40 @@ test('each finished round in one session counts', () => {
 });
 
 test('subagent sessions are ignored', () => {
-  assert.equal(play(sub('child'), [message(1, [text('done')]), end(1)]).length, 0);
+  assert.equal(play({ id: 'child', header: { origin: 'subagent' } },
+    [message(1, [text('done')]), end(1)]).length, 0);
+});
+
+test('delegated child sessions are ignored too', () => {
+  for (const header of [
+    { parentSession: 'parent' },
+    { parentSessionId: 'parent' },
+    { parentId: 'parent' },
+    { delegationDepth: 1 },
+  ]) {
+    assert.equal(play(child('child', header), [message(1, [text('done')]), end(1)]).length, 0,
+      `expected ${JSON.stringify(header)} to be treated as a child session`);
+  }
+});
+
+test('the candidate is keyed by session id, not by object identity', () => {
+  // The feed may hand over a fresh wrapper per event; an identity-keyed map
+  // silently forgot the candidate turn between message and turn/end.
+  const seen = [];
+  const observe = observeCompletedTurns(event => seen.push(event));
+  observe({ id: 'a', header: { origin: 'user' } }, message(4, [text('ok')]));
+  observe({ id: 'a', header: { origin: 'user' } }, end(4));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].sessionId, 'a');
+});
+
+test('the candidate queue stays bounded', () => {
+  const seen = [];
+  const observe = observeCompletedTurns(event => seen.push(event));
+  for (let index = 0; index < 400; index += 1) {
+    observe(root(`bulk-${index}`), message(1, [text('x')]));
+  }
+  observe(root('bulk-399'), end(1));
+  assert.equal(seen.length, 1);
+  assert.equal(seen[0].sessionId, 'bulk-399');
 });

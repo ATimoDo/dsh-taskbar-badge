@@ -3,26 +3,34 @@ import { CompletionState, validPresence } from './completion-state.js';
 import { observeCompletedTurns } from './completed-turns.js';
 import { NativeBadge } from './native-badge.js';
 import { defaultUnreadFile, loadUnread, saveUnread } from './unread-store.js';
+import { applyNativeOverlay, forceRestoreNativeOverlay, nativeOverlayStatus, removeNativeOverlay, setAutoRestore } from './shell-patch.js';
 
 export const name = 'taskbar-badge';
 export const inject = ['connection', 'tools'];
 
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
+const POSITIONS = ['bottom-right', 'bottom-left', 'top-right', 'top-left', 'custom'];
 
 export const DEFAULT_BADGE_STYLE = Object.freeze({
-  offsetX: 0,
-  offsetY: 0,
   size: 16,
   background: '#26252D',
   foreground: '#FFFFFF',
+  position: 'bottom-right',
+  positionX: 100,
+  positionY: 100,
+  testBadge: false,
+  testCount: 1,
 });
 
 export const Config = z.object({
-  offsetX: z.number().min(-8).max(8).default(0).volatile(),
-  offsetY: z.number().min(-8).max(8).default(0).volatile(),
   size: z.natural().min(6).max(16).default(16).volatile(),
   background: z.string().pattern(HEX_COLOR).default('#26252D').volatile(),
   foreground: z.string().pattern(HEX_COLOR).default('#FFFFFF').volatile(),
+  position: z.string().pattern(/^(bottom-right|bottom-left|top-right|top-left|custom)$/).default('bottom-right').volatile(),
+  positionX: z.natural().min(0).max(100).default(100).volatile(),
+  positionY: z.natural().min(0).max(100).default(100).volatile(),
+  testBadge: z.boolean().default(false).volatile(),
+  testCount: z.natural().min(1).max(99).default(1).volatile(),
 });
 
 const clampInt = (value, min, max, fallback) => {
@@ -34,14 +42,15 @@ const color = (value, fallback) =>
   typeof value === 'string' && HEX_COLOR.test(value) ? value.toUpperCase() : fallback;
 
 function normalizeStyle(input) {
-  const size = clampInt(input?.size, 6, 16, DEFAULT_BADGE_STYLE.size);
-  const room = Math.max(0, Math.floor(8 - size / 2));
   return {
-    offsetX: clampInt(input?.offsetX, -room, room, 0),
-    offsetY: clampInt(input?.offsetY, -room, room, 0),
-    size,
+    size: clampInt(input?.size, 6, 16, DEFAULT_BADGE_STYLE.size),
     background: color(input?.background, DEFAULT_BADGE_STYLE.background),
     foreground: color(input?.foreground, DEFAULT_BADGE_STYLE.foreground),
+    position: POSITIONS.includes(input?.position) ? input.position : DEFAULT_BADGE_STYLE.position,
+    positionX: clampInt(input?.positionX, 0, 100, DEFAULT_BADGE_STYLE.positionX),
+    positionY: clampInt(input?.positionY, 0, 100, DEFAULT_BADGE_STYLE.positionY),
+    testBadge: input?.testBadge === true,
+    testCount: clampInt(input?.testCount, 1, 99, DEFAULT_BADGE_STYLE.testCount),
   };
 }
 
@@ -55,12 +64,19 @@ export function apply(ctx, config = {}) {
     }
   };
   const badgeStyle = () => normalizeStyle({
-    offsetX: live(config.offsetX, 0),
-    offsetY: live(config.offsetY, 0),
     size: live(config.size, DEFAULT_BADGE_STYLE.size),
     background: live(config.background, DEFAULT_BADGE_STYLE.background),
     foreground: live(config.foreground, DEFAULT_BADGE_STYLE.foreground),
+    position: live(config.position, DEFAULT_BADGE_STYLE.position),
+    positionX: live(config.positionX, DEFAULT_BADGE_STYLE.positionX),
+    positionY: live(config.positionY, DEFAULT_BADGE_STYLE.positionY),
+    testBadge: live(config.testBadge, DEFAULT_BADGE_STYLE.testBadge),
+    testCount: live(config.testCount, DEFAULT_BADGE_STYLE.testCount),
   });
+  const displayCount = () => {
+    const style = badgeStyle();
+    return style.testBadge ? style.testCount : state.count;
+  };
   if (process.platform !== 'win32') return;
   const state = new CompletionState();
   const unreadFile = defaultUnreadFile();
@@ -73,6 +89,33 @@ export function apply(ctx, config = {}) {
     let dirty = false;
     let syncing = false;
     let lastError = '';
+    let lastStyleKey = '';
+    let patchBusy = false;
+    let lastPatchAt = 0;
+    let nativeFailures = 0;
+    let nativeParkedUntil = 0;
+    let nativeError = '';
+    let parkTimer;
+    const NATIVE_PARK_BASE_MS = 1000;
+    const NATIVE_PARK_MAX_MS = 60_000;
+    const NATIVE_FAILURE_LIMIT = 7;
+    // Parks the helper after a failure and schedules exactly one retry when the
+    // backoff elapses. Without the timer a parked helper would stay parked until
+    // an unrelated presence event happened to arrive.
+    const parkNative = message => {
+      nativeFailures = Math.min(nativeFailures + 1, NATIVE_FAILURE_LIMIT);
+      const delay = Math.min(NATIVE_PARK_MAX_MS, NATIVE_PARK_BASE_MS * 2 ** (nativeFailures - 1));
+      nativeParkedUntil = Date.now() + delay;
+      nativeError = message;
+      if (parkTimer) clearTimeout(parkTimer);
+      parkTimer = setTimeout(() => {
+        parkTimer = undefined;
+        if (stopped) return;
+        nativeParkedUntil = 0;
+        void synchronize();
+      }, delay + 50);
+      return delay;
+    };
     let saveTimer;
     const scheduleSave = () => {
       if (saveTimer) clearTimeout(saveTimer);
@@ -85,6 +128,9 @@ export function apply(ctx, config = {}) {
     const synchronize = async () => {
       dirty = true;
       if (syncing || stopped) return;
+      // A failed helper is parked for a growing delay; every caller (presence,
+      // timers, tools) still flips `dirty`, so the retry runs on schedule.
+      if (Date.now() < nativeParkedUntil) return;
       syncing = true;
       try {
         do {
@@ -92,18 +138,32 @@ export function apply(ctx, config = {}) {
           if (native.child.exitCode !== null || native.child.signalCode !== null) {
             await native.dispose();
             if (stopped) break;
-            startNative();
+            if (!startNative()) break;
           }
           await native.request();
           if (stopped) break;
-          // A desktop view that can paint a native overlay icon owns the badge;
-          // the tracked layered window must stay hidden to avoid a duplicate.
-          await native.request(state.shellBadgeActive ? 0 : state.count);
+          // A desktop view that can paint a native overlay icon owns the badge when
+          // the badge sits in its default bottom-right corner; other positions
+          // use the tracked layered window, which can be placed anywhere.
+          const style = badgeStyle();
+          await native.request(
+            !state.shellBadgeActive() || style.position !== 'bottom-right' ? displayCount() : 0,
+            style,
+          );
           lastError = '';
+          nativeFailures = 0;
         } while (dirty && !stopped);
       } catch (error) {
-        if (!stopped && String(error) !== lastError) {
-          lastError = String(error);
+        const message = String(error?.message ?? error);
+        // The helper answered nothing, or its UI thread wedged past the point
+        // where a retry can succeed. Recycle the process; the backoff keeps a
+        // permanently broken PowerShell from spawning forever.
+        if (!stopped && (native.successes === 0 || native.timeouts > 0 || message === 'badge-ui-timeout')) {
+          parkNative(message);
+          try { await native.dispose(); } catch { }
+        }
+        if (!stopped && message !== lastError) {
+          lastError = message;
           ctx.logger.warn('Taskbar badge: ' + lastError);
         }
       } finally {
@@ -111,9 +171,28 @@ export function apply(ctx, config = {}) {
       }
     };
 
+    // Returns false when the helper is parked, so the caller stops touching it.
     const startNative = () => {
-      native = new NativeBadge();
-      native.closed.then(() => { if (!stopped) void synchronize(); });
+      if (Date.now() < nativeParkedUntil) return false;
+      const instance = new NativeBadge();
+      native = instance;
+      instance.closed.then(() => {
+        if (stopped) return;
+        // A newer helper already replaced this one; its own handler decides.
+        if (native !== instance) {
+          void synchronize();
+          return;
+        }
+        // Died before answering: back off instead of hot-looping. Once it has
+        // answered at least once, an exit is treated as transient and retried.
+        if (instance.successes === 0) parkNative(instance.error || 'native-helper-exited');
+        else {
+          nativeFailures = 0;
+          nativeParkedUntil = 0;
+        }
+        void synchronize();
+      });
+      return true;
     };
 
     // One unread unit per CONVERSATION, not per reply round. The session/event
@@ -143,6 +222,9 @@ export function apply(ctx, config = {}) {
         methods: ['POST'],
         requestBody: 'buffered',
         async fetch(request) {
+          // Reject on the declared size before buffering the body.
+          const declared = Number(request.headers.get('content-length') ?? 0);
+          if (declared > 16_384) return new Response('Request too large', { status: 413 });
           const text = await request.text();
           if (text.length > 16_384) return new Response('Request too large', { status: 413 });
           let message;
@@ -152,10 +234,63 @@ export function apply(ctx, config = {}) {
             || !validPresence(message.payload)) return new Response('Invalid presence', { status: 400 });
           const changed = state.presence(message.payload);
           const acknowledged = message.payload.activated && state.acknowledge(message.payload);
+          const styleKey = JSON.stringify(badgeStyle());
+          const styleChanged = styleKey !== lastStyleKey;
+          lastStyleKey = styleKey;
           if (acknowledged) scheduleSave();
-          if (changed || acknowledged) void synchronize();
+          if (changed || acknowledged || styleChanged) void synchronize();
+          const style = badgeStyle();
           return Response.json({ type: 'server-response', rpcId: message.rpcId,
-            result: { ok: true, value: { count: state.count, paint: state.ownsBadge(message.payload.clientId), style: badgeStyle() } } });
+            result: { ok: true, value: { count: displayCount(), paint: state.ownsBadge(message.payload.clientId) && style.position === 'bottom-right', style } } });
+        },
+      }),
+      ctx.connection.fetch.register({
+        path: '/api/taskbar-badge/native-overlay',
+        methods: ['POST'],
+        requestBody: 'buffered',
+        async fetch(request) {
+          const declared = Number(request.headers.get('content-length') ?? 0);
+          if (declared > 16_384) return new Response('Request too large', { status: 413 });
+          const text = await request.text();
+          if (text.length > 16_384) return new Response('Request too large', { status: 413 });
+          let message;
+          try { message = JSON.parse(text); } catch { return new Response('Invalid JSON', { status: 400 }); }
+          const action = message?.payload?.action;
+          if (message?.type !== 'client-request' || message.method !== 'taskbar-badge/native-overlay'
+            || typeof message.rpcId !== 'string' || message.rpcId.length > 128
+            || !['status', 'apply', 'rollback', 'restore', 'auto-restore', 'reapply'].includes(action)) return new Response('Invalid action', { status: 400 });
+          if (action !== 'status' && action !== 'reapply' && action !== 'auto-restore'
+            && message.payload.confirm !== true) return new Response('Confirmation required', { status: 400 });
+          const mutating = action === 'apply' || action === 'rollback' || action === 'restore';
+          if (mutating && patchBusy) return new Response('Patch operation already running', { status: 409 });
+          // A double-clicked button must not start two writes 50 ms apart.
+          if (mutating && Date.now() - lastPatchAt < 1500) return new Response('Patch operation just ran', { status: 429 });
+          if (mutating) {
+            patchBusy = true;
+            lastPatchAt = Date.now();
+          }
+          let value;
+          try {
+            if (action === 'reapply') {
+              void synchronize();
+              value = { ok: true };
+            } else if (action === 'auto-restore') {
+              value = { ...setAutoRestore(message.payload.enabled !== false), ...nativeOverlayStatus() };
+            } else {
+              value = action === 'status' ? nativeOverlayStatus()
+                : action === 'apply' ? applyNativeOverlay()
+                  : action === 'restore' ? forceRestoreNativeOverlay()
+                    : removeNativeOverlay();
+            }
+          } catch (error) {
+            let status = {};
+            try { status = nativeOverlayStatus(); } catch { }
+            value = { ...status, error: String(error?.message ?? error) };
+          } finally {
+            if (mutating) patchBusy = false;
+          }
+          return Response.json({ type: 'server-response', rpcId: message.rpcId,
+            result: { ok: true, value } });
         },
       }),
       ctx.tools.register({
@@ -190,6 +325,8 @@ export function apply(ctx, config = {}) {
             })),
             protocolVersion: 2,
             style: badgeStyle(),
+            displayCount: displayCount(),
+            shellPatch: nativeOverlayStatus(),
             activationCount: state.activationCount,
             lastActivation: state.lastActivation,
             native: {
@@ -209,6 +346,10 @@ export function apply(ctx, config = {}) {
               locateCount: native?.last.locateCount ?? 0,
               keeperTicks: native?.last.keeperTicks ?? 0,
               keeperError: native?.last.keeperError ?? '',
+              uiTimeouts: native?.last.uiTimeouts ?? 0,
+              failures: nativeFailures,
+              parkedMs: Math.max(0, nativeParkedUntil - Date.now()),
+              lastError: nativeError || '',
               dragging: native?.last.dragging ?? false,
               formVisible: native?.last.formVisible ?? null,
               cloaked: native?.last.cloaked ?? null,
@@ -260,6 +401,10 @@ export function apply(ctx, config = {}) {
     return async () => {
       stopped = true;
       clearInterval(foregroundTimer);
+      if (parkTimer) {
+        clearTimeout(parkTimer);
+        parkTimer = undefined;
+      }
       if (saveTimer) {
         clearTimeout(saveTimer);
         saveTimer = undefined;

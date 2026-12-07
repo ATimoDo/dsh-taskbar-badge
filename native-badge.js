@@ -5,8 +5,14 @@ import { join } from 'node:path';
 
 export class NativeBadge {
   pending = new Map();
+  inflight = new Map();
   sequence = 0;
   disposed = false;
+  // Successful replies so far. A helper that dies before its first answer is
+  // almost certainly misconfigured (AV, policy, broken Add-Type) and must not
+  // be respawned in a tight loop; one that answered before is worth retrying.
+  successes = 0;
+  timeouts = 0;
   last = {
     count: 0, windows: 0, verifiedWindows: 0, foreground: false, ownerPid: 0,
     iconFound: false, taskbarVisible: false, anchorX: 0, anchorY: 0,
@@ -31,6 +37,7 @@ export class NativeBadge {
       if (reply.ok) {
         this.last = reply;
         this.error = null;
+        this.successes++;
         waiter.resolve(reply);
       } else {
         this.error = reply.error;
@@ -46,6 +53,7 @@ export class NativeBadge {
         waiter.reject(error);
       }
       this.pending.clear();
+      this.inflight.clear();
     };
     this.child.on('error', fail);
     this.child.stdin.on('error', fail);
@@ -55,19 +63,37 @@ export class NativeBadge {
     }));
   }
 
-  request(count) {
+  request(count, style) {
     if (this.disposed || this.child.exitCode !== null || this.child.signalCode !== null)
       return Promise.reject(new Error(this.error || 'Native badge is stopped'));
-    const id = ++this.sequence;
-    return new Promise((resolve, reject) => {
+    // Identical requests already in flight share one round trip. Presence and the
+    // 700 ms foreground probe can otherwise queue the same status query faster
+    // than the helper answers, and every stale reply is wasted work.
+    const key = JSON.stringify([count ?? null, style ?? null]);
+    const running = this.inflight.get(key);
+    if (running) return running;
+    const promise = new Promise((resolve, reject) => {
+      const id = ++this.sequence;
       const timer = setTimeout(() => {
         this.pending.delete(id);
+        this.inflight.delete(key);
+        this.timeouts++;
         this.error = 'Windows taskbar did not respond within 10 seconds';
         reject(new Error(this.error));
       }, 10_000);
       this.pending.set(id, { resolve, reject, timer });
-      this.child.stdin.write(JSON.stringify({ id, ...(count === undefined ? {} : { count }) }) + '\n');
+      this.child.stdin.write(JSON.stringify({
+        id,
+        ...(count === undefined ? {} : { count }),
+        ...(style === undefined ? {} : { style }),
+      }) + '\n');
     });
+    this.inflight.set(key, promise);
+    promise.then(
+      () => this.inflight.delete(key),
+      () => this.inflight.delete(key),
+    );
+    return promise;
   }
 
   async dispose() {
@@ -78,6 +104,7 @@ export class NativeBadge {
       waiter.reject(new Error('Native badge disposed'));
     }
     this.pending.clear();
+    this.inflight.clear();
     this.child.stdin.end();
     const timer = setTimeout(() => this.child.kill(), 3000);
     try { await this.closed; } finally { clearTimeout(timer); this.lines.close(); }
