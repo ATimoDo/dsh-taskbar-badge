@@ -11,7 +11,7 @@ assert.equal(manifest.name, 'dsh-taskbar-badge');
 assert.equal(manifest.private, undefined, 'a published bundle must not be private');
 assert.equal(manifest.license, 'MIT');
 assert.ok(manifest.repository?.url, 'repository.url is required by the plugin market');
-assert.ok(manifest.engines?.dsh, 'engines.dsh keeps the bundle off incompatible runtimes');
+assert.equal(manifest.engines?.dsh, undefined, 'no DSH version gate: the bundle should load on any runtime');
 assert.equal(manifest.dsh.bundle.patch, './cordis.patch.yml');
 assert.equal(manifest.dsh.client.immediately, true);
 assert.ok(manifest.dsh.client.inject.includes('@deepseek-ai/dsh-client-ui-conversation'));

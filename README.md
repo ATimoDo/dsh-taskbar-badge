@@ -25,7 +25,7 @@ A DeepSeekRuntime (DSH) bundle that puts an unread counter on the Windows taskba
 ## Requirements
 
 - Windows 10 or 11 with the standard taskbar.
-- DeepSeekRuntime `>=0.2.2-rc.5 <0.3.0`.
+- Any DeepSeekRuntime (DSH) version: there is no DSH version gate, upper bound, or `engines.dsh` declaration. If a future DSH release changes the client slot or config APIs the plugin relies on, the plugin may still need an update.
 - Windows PowerShell 5.1 (`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`, present on stock Windows).
 
 The bundle installs and loads on other platforms: the taskbar badge itself returns early outside Windows, while the todo-dock tweak stays active everywhere.
@@ -41,7 +41,7 @@ CLI (headless or custom profiles):
 dsh plugin --profile <name> add github:ATimoDo/dsh-taskbar-badge
 ```
 
-The bare name `dsh-taskbar-badge` installs the same bundle from npm (`v1.2.1`).
+The bare name `dsh-taskbar-badge` installs the same bundle from npm (`v1.2.2`).
 
 Disable or uninstall it in Plugin Manager to remove the badge; disabling clears it and stops the helper process.
 

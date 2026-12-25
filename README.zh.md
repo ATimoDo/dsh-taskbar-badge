@@ -25,7 +25,7 @@
 ## 环境要求
 
 - Windows 10 或 11，使用系统默认任务栏。
-- DeepSeekRuntime `>=0.2.2-rc.5 <0.3.0`。
+- 任意 DeepSeekRuntime（DSH）版本：没有 DSH 版本限制、上限或 `engines.dsh` 声明。如果未来的 DSH 版本改动了插件依赖的客户端槽位或配置 API，插件仍可能需要更新。
 - Windows PowerShell 5.1（`%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe`，原版 Windows 自带）。
 
 在其他系统上插件仍可安装和加载：任务栏角标部分会在非 Windows 直接返回，待办栏自动收起在任何系统都保留。
@@ -41,7 +41,7 @@ CLI（无界面或自定义 profile）：
 dsh plugin --profile <name> add github:ATimoDo/dsh-taskbar-badge
 ```
 
-也可以直接用包名 `dsh-taskbar-badge` 从 npm 安装（`v1.2.1`）。
+也可以直接用包名 `dsh-taskbar-badge` 从 npm 安装（`v1.2.2`）。
 
 在插件管理中停用或卸载即可去掉角标；停用会清理角标并停止辅助进程。
 
